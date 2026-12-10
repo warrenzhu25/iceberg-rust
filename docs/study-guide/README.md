@@ -1,3 +1,5 @@
+> **在线阅读**：[单页完整版 Markdown（浏览器直接预览）](iceberg-rust-study-guide-full.md) · [Kindle EPUB 下载（2:1 等宽字体）](iceberg-rust-study-guide-zh-CN.epub)
+
 # Apache Iceberg-rust 深度解析指南
 
 > 基于 `apache/iceberg-rust` 源码（`v0.10.1`，commit `70d169c`，Rust Edition 2024）编写。所有架构分析、文件路径、行号与代码片段均逐行核对自本地克隆仓库。
