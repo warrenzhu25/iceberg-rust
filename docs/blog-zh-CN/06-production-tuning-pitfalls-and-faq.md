@@ -54,7 +54,7 @@
 
 > **严禁把孤儿文件清理的时间阈值（`older_than`）设得过短（如 10 分钟或 1 小时）！**
 > 原因：如果此时正好有一个慢速大任务正在往 S3 写 Parquet（已经写了 2 小时，还没来得及提交到 Catalog），这些在途文件在当前 `metadata.json` 里同样“未被引用”。如果你把清理阈值设成 1 小时，清理任务会直接把正在运行的正常任务的文件给删掉，导致其提交成功后整张表彻底损坏！
-> **生产铁律**：孤儿文件清理的 `older_than` 安全窗口必须严格大于最长写任务的运行时间，通常设为 **3 天（72 小时）及以上**。同时务必注意三类高危坑：URI Scheme 不一致（如 `s3://` vs `s3a://` 可能导致误判所有文件都是孤儿）、跨表共享底层文件（如 `snapshot` 迁移表），以及必须排除 `metadata/` 目录下的 Puffin 统计文件。
+> **生产铁律**：孤儿文件清理的 `older_than` 安全窗口必须严格大于最长写任务的运行时间，通常设为 **3 天（72 小时）及以上**。同时务必注意三类高危坑：URI Scheme（协议前缀，如 `s3://` vs `s3a://`）不一致可能导致误判所有文件都是孤儿、跨表共享底层文件（如 `snapshot` 迁移表），以及必须排除 `metadata/` 目录下的 Puffin 统计文件。
 
 ---
 
@@ -67,7 +67,7 @@
 | 配置项（Property Key） | 默认值 | 生产调优建议与工程影响 |
 | :--- | :--- | :--- |
 | `write.target-file-size-bytes` | `536870912` (512 MiB) | 宽表/批量分析保持 256–512 MiB；高并发点查/小内存引擎可调至 **128–256 MiB** 以提高并行度 |
-| `write.parquet.compression-codec` | `zstd` | 强烈推荐保持 **Zstd**（级别 1–3）：压缩比远超 Snappy，解压速度极快，大幅省 S3 存储与带宽 |
+| `write.parquet.compression-codec` | `zstd` | 强烈推荐保持 **Zstd**（级别 1–3）：压缩比远超 Snappy（传统快速压缩算法），解压速度极快，大幅省 S3 存储与带宽 |
 | `write.parquet.row-group-size-bytes` | `134217728` (128 MiB) | 点查密集型表可适当调小至 **32–64 MiB**，提升 Row Group 剪枝颗粒度，减少无效解码 |
 | `write.parquet.page-size-bytes` / `page-row-limit` | `1 MiB` / `20,000` 行 | 控制 Page Index 精度；高选择性点查可保持默认或略降 `page-row-limit` |
 | `write.parquet.dict-size-bytes` | `2 MiB` | 低基数字符串列受益极大；高基数列会自动回退普通编码 |
@@ -86,7 +86,7 @@
 | 组件与参数 | 默认值 | 调优建议 |
 | :--- | :--- | :--- |
 | `ArrowReader` Footer 预取 (`DEFAULT_METADATA_SIZE_HINT`) | `512 KiB` | 覆盖 99% 普通表 Footer；若为 500+ 列超宽表且 Footer 达数 MB，可调大至 **1–2 MiB** 避免二次拉取 |
-| `ArrowReader` Range 合并 (`DEFAULT_RANGE_COALESCE_BYTES`) | `1 MiB` | 云对象存储（S3/GCS/OSS）下保持 1 MiB 极佳；本地 NVMe SSD 可缩小至 64–128 KiB 减少无效读取 |
+| `ArrowReader` Range 合并 (`DEFAULT_RANGE_COALESCE_BYTES`) | `1 MiB` | 云对象存储（S3/GCS/OSS）下保持 1 MiB 极佳；本地 NVMe SSD（高速固态硬盘）可缩小至 64–128 KiB 减少无效读取 |
 | `ArrowReader` 单文件并发 (`DEFAULT_RANGE_FETCH_CONCURRENCY`) | `10` | 配合 `data_file_concurrency_limit` 共同控制总并发连接数，避免把机器网卡或文件句柄打满 |
 | `MokaObjectCacheProvider` 缓存容量 | `32 MiB` | 常驻分析服务（如 DataFusion 集群）强烈建议扩容至 **256 MiB – 2 GiB**，命中率接近 100% |
 | OpenDAL `TimeoutLayer` / `RetryLayer` | 单次 IO 超时 `10 s` | 跨区域或高峰期大文件写入可适当放宽超时至 30 s，保留默认带抖动指数退避 |
@@ -109,7 +109,7 @@
 
 ### 故障 2：查询扫描规划（`plan_files()`）耗时数秒甚至数十秒，还没开始读 Parquet
 
-- **现象**：实际命中的 Parquet 数据文件只有 3 个，但整个查询耗时 15 秒，火焰图显示时间全花在下载和反序列化 Avro Manifest 上。
+- **现象**：实际命中的 Parquet 数据文件只有 3 个，但整个查询耗时 15 秒，火焰图（CPU 热点剖析图）显示时间全花在下载和反序列化 Avro Manifest 上。
 - **根因**：
   1. 长期使用 `FastAppend` 且从未运行 Manifest Rewrite，导致 ManifestList 挂着几千个微型 Manifest；
   2. 表发生过分区演进，但查询条件无法投影到旧 `spec_id`，导致必须打开所有历史 Manifest；
@@ -168,7 +168,7 @@
 
 ### Q5：AWS S3 已经支持强一致性（Strong Read-After-Write）和条件写（`If-None-Match` / `If-Match`）了，为什么 Iceberg 还需要 Catalog？
 
-这是个极好的深度题！S3 的 `If-None-Match`（创建防覆盖）与 2024 年 11 月新增的 `If-Match`（按 ETag 条件覆写）确实能实现“单表单文件 CAS”，但生产级 Catalog 承担了远超“防覆盖”的四大职责：
+这是个极好的深度题！S3 的 `If-None-Match`（创建防覆盖）与 2024 年 11 月新增的 `If-Match`（按 ETag 对象版本校验标识条件覆写）确实能实现“单表单文件 CAS”，但生产级 Catalog 承担了远超“防覆盖”的四大职责：
 1. **命名空间与表发现**：管理成千上万张表的逻辑层次（`catalog.db.table`）、表重命名与权限目录；
 2. **细粒度安全与 Credential Vending**：按表/按列做 RBAC 鉴权，动态下发短期受限 S3 凭证，而不是把整桶密钥交给客户端；
 3. **跨表原子事务（Multi-Table Transactions）**：在单次原子提交中同时更新表 A 和表 B，纯对象存储单对象条件写无法做到；

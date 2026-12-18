@@ -20,21 +20,21 @@
 
 ## Apache Iceberg 与 iceberg-rust 原理与架构设计：独立成书的现代湖仓内核指南
 
-> 一本面向普通软件工程师、数据工程师与系统架构师的 **完全自包含（Standalone）技术专著**。不需要提前了解数据湖、Hive Metastore、Avro Manifest、写时复制与读时合并，也不需要翻开几万行 Rust 源码——单凭阅读本书（或导出的 Kindle EPUB），你就能从第一性原理到生产调优，彻底掌握 Apache Iceberg 表格式规范与 `iceberg-rust` 的核心架构、内部数据结构、算法流水线与工程权衡。
+> 一本面向普通软件工程师、数据工程师与系统架构师的 **完全自包含（Standalone）技术专著**。不需要提前了解数据湖、Hive Metastore（传统大数据表的元数据中心）、Avro（行式二进制格式）Manifest（数据文件清单）、写时复制与读时合并，也不需要翻开几万行 Rust 源码——单凭阅读本书（或导出的 Kindle EPUB），你就能从第一性原理到生产调优，彻底掌握 Apache Iceberg 表格式规范与 `iceberg-rust` 的核心架构、内部数据结构、算法流水线与工程权衡。
 
 ---
 
 ## 本书能为你彻底解决哪些疑问？
 
-如果你写过后端业务系统、用过 MySQL，或者把日志存进过 AWS S3，面对“湖仓一体（Lakehouse）”时往往会被一连串硬核问题卡住：
+如果你写过后端业务系统、用过 MySQL，或者把日志存进过 AWS S3（亚马逊云对象存储），面对“湖仓一体（Lakehouse，兼具数据湖廉价开放存储与数据仓库事务分析能力的架构）”时往往会被一连串硬核问题卡住：
 
-- 把 Parquet 直接扔进 S3 文件夹不就能查了吗，为什么对象存储的四条物理定律逼出了 **开放表格式**？
-- 对象存储连原子重命名目录都不支持，Apache Iceberg 怎么靠 `metadata.json -> ManifestList -> Manifest -> DataFile` 三层树和一次 **CAS 指针切换** 变出 ACID 事务与 PB 级毫秒回滚？
-- 为什么传统表改个列名会触发“僵尸数据复活”、换个分区粒度要全表重算，而 Iceberg 靠 **隐藏分区** 与 **全局唯一 Field ID** 0 字节重写就能原地演进？
-- 一张 100 TB、50 万文件的表，怎么通过 **四级漏斗剪枝**、**512 KiB Footer 预取** 和 **IO/CPU 隔离流式规划**，在读 1 字节 Parquet 前跳过 99% 的数据？
-- 文件不可变的前提下如何做行级 `UPDATE` / `DELETE`？**CoW vs MoR** 的 26 万倍写放大账本怎么算？Position Delete、Equality Delete、V3 Deletion Vector 与 `Sequence Number` 如何协同？
-- **REST Catalog（Credential Vending）**、**Apache OpenDAL** 与 **Apache DataFusion** 如何拼出零厂商锁定的现代 Rust 湖仓栈？
-- 真正上生产后，小文件合并、Manifest 重写、快照过期、孤儿文件安全窗口、`409` 重试风暴与 S3 `503` 限流到底怎么调、怎么查？
+- 把 Parquet（开放列式存储文件格式）直接扔进 S3 文件夹不就能查了吗，为什么对象存储的四条物理定律逼出了 **开放表格式**？
+- 对象存储连原子重命名目录都不支持，Apache Iceberg 怎么靠 `metadata.json`（表级元数据）-> `ManifestList`（清单列表）-> `Manifest`（文件清单）-> `DataFile`（数据文件）三层树和一次 **CAS（Compare-And-Swap，比较并交换）指针切换** 变出 ACID（原子性、一致性、隔离性、持久性）事务与 PB 级毫秒回滚？
+- 为什么传统表改个列名会触发“僵尸数据复活”、换个分区粒度要全表重算，而 Iceberg 靠 **隐藏分区（Hidden Partitioning，由引擎自动按规则推导分区）** 与 **全局唯一 Field ID（字段编号）** 0 字节重写就能原地演进？
+- 一张 100 TB、50 万文件的表，怎么通过 **四级漏斗剪枝（逐层过滤无关文件与数据块）**、**512 KiB Footer（Parquet 文件尾部元数据区）预取** 和 **IO/CPU 隔离流式规划**，在读 1 字节 Parquet 前跳过 99% 的数据？
+- 文件不可变的前提下如何做行级 `UPDATE` / `DELETE`？**CoW（写时复制）vs MoR（读时合并）** 的 26 万倍写放大账本怎么算？Position Delete（按文件与行号删除）、Equality Delete（按列值条件删除）、V3 Deletion Vector（V3 规范的紧凑位图删除向量）与 `Sequence Number`（单调递增的提交序列号）如何协同？
+- **REST Catalog（基于 HTTP REST 的统一元数据目录，支持 Credential Vending 临时凭证签发）**、**Apache OpenDAL（统一数据访问层库，屏蔽各云存储差异）** 与 **Apache DataFusion（Rust 开源 SQL 查询引擎）** 如何拼出零厂商锁定的现代 Rust 湖仓栈？
+- 真正上生产后，小文件合并、Manifest 重写、快照过期、孤儿文件安全窗口、`409`（HTTP 并发提交冲突）重试风暴与 S3 `503`（请求速率超限）限流到底怎么调、怎么查？
 
 ---
 
@@ -44,13 +44,13 @@
 
 | 章节 | 文件 | 核心主题 | 你将彻底掌握的内容 |
 | :--- | :--- | :--- | :--- |
-| 第 00 章 | [00-why-apache-iceberg.md](00-why-apache-iceberg.md) | 为什么需要 Apache Iceberg 与 iceberg-rust | 对象存储物理四定律；Hive 目录表五大噩梦（带数量级账本）；Iceberg vs Delta Lake vs Hudi 三国杀；`iceberg-rust` 模块化架构与非 JVM 生态定位 |
-| 第 01 章 | [01-metadata-tree-and-acid-snapshots.md](01-metadata-tree-and-acid-snapshots.md) | 三层元数据树、不可变快照与乐观并发写入 | JSON/Avro/Parquet 分工；`TableMetadata`/`Snapshot`/`ManifestFile`/`ManifestEntry`/`DataFile` 拆解；四层可组合 Writer；OCC + CAS 冲突重试与 `TransactionAction::State`；时间旅行与分支/WAP |
-| 第 02 章 | [02-hidden-partitioning-and-schema-evolution.md](02-hidden-partitioning-and-schema-evolution.md) | 隐藏分区、原地分区演进与 Field ID | 全部标准 `Transform` 与 Inclusive/Strict 谓词投影数学；多 `spec_id` 共存原地演进；对象存储哈希前缀防热点；全局唯一 Field ID、`Schema` 双向索引与 `NameMapping` 存量迁移 |
-| 第 03 章 | [03-scan-planning-and-pruning.md](03-scan-planning-and-pruning.md) | 扫描规划与四级漏斗剪枝 | Zone Map 与 Bloom Filter；ManifestList -> ManifestFile -> Parquet -> Arrow 四级漏斗剪枝；`InclusiveMetricsEvaluator` 精确规则；`TableScan` 异步流式背压、IO/CPU 隔离与 Moka 缓存 |
-| 第 04 章 | [04-cow-vs-mor-and-delete-files.md](04-cow-vs-mor-and-delete-files.md) | 写时复制 CoW 与读时合并 MoR | CoW vs MoR 写放大/读放大定量账本；Position Delete、Equality Delete 与 V3 Deletion Vector；`Sequence Number` 代数规则；`DeleteFileIndex` 五维索引与 `DeleteFilter` 单飞加载 |
-| 第 05 章 | [05-rest-catalog-opendal-and-tradeoffs.md](05-rest-catalog-opendal-and-tradeoffs.md) | REST Catalog、OpenDAL 与 DataFusion 联动 | 六种 Catalog 对比；REST Catalog 与 Credential Vending；`FileIO`（`OnceLock` + `typetag`）与 OpenDAL `PrefixedStorage`；DataFusion 对接契约与 5 条 Rust 系统设计范式 |
-| 第 06 章 | [06-production-tuning-pitfalls-and-faq.md](06-production-tuning-pitfalls-and-faq.md) | 生产调优、表维护实战、排错指南与十大 FAQ | 四大表维护支柱（Compaction / Manifest Rewrite / ExpireSnapshots / Orphan Cleanup 安全窗口）；全量参数调优矩阵；五大故障排错处方；十大高频架构/面试深水题 |
+| 第 00 章 | [00-why-apache-iceberg.md](00-why-apache-iceberg.md) | 为什么需要 Apache Iceberg 与 iceberg-rust | 对象存储物理四定律；Hive 目录表五大噩梦（带数量级账本）；Iceberg vs Delta Lake vs Hudi（三大主流开放表格式）三国杀；`iceberg-rust` 模块化架构与非 JVM（Java 虚拟机）生态定位 |
+| 第 01 章 | [01-metadata-tree-and-acid-snapshots.md](01-metadata-tree-and-acid-snapshots.md) | 三层元数据树、不可变快照与乐观并发写入 | JSON（文本元数据）/Avro/Parquet 分工；`TableMetadata`/`Snapshot`（表在某一时刻的不可变状态）/`ManifestFile`/`ManifestEntry`/`DataFile` 拆解；四层可组合 Writer；OCC（乐观并发控制）+ CAS 冲突重试与 `TransactionAction::State`；时间旅行（Time Travel，回溯历史版本）与分支/WAP（Write-Audit-Publish，先写审计再发布） |
+| 第 02 章 | [02-hidden-partitioning-and-schema-evolution.md](02-hidden-partitioning-and-schema-evolution.md) | 隐藏分区、原地分区演进与 Field ID | 全部标准 `Transform`（分区转换函数）与 Inclusive/Strict（宽松/严格）谓词投影数学；多 `spec_id`（分区规范版本编号）共存原地演进；对象存储哈希前缀防热点；全局唯一 Field ID、`Schema`（表结构定义）双向索引与 `NameMapping`（列名到 Field ID 的兼容映射）存量迁移 |
+| 第 03 章 | [03-scan-planning-and-pruning.md](03-scan-planning-and-pruning.md) | 扫描规划与四级漏斗剪枝 | Zone Map（数据块列值最小/最大范围摘要）与 Bloom Filter（布隆过滤器）；ManifestList -> ManifestFile -> Parquet -> Arrow（列式内存格式）四级漏斗剪枝；`InclusiveMetricsEvaluator` 精确规则；`TableScan` 异步流式背压、IO/CPU 隔离与 Moka（Rust 高性能内存缓存） |
+| 第 04 章 | [04-cow-vs-mor-and-delete-files.md](04-cow-vs-mor-and-delete-files.md) | 写时复制 CoW 与读时合并 MoR | CoW vs MoR 写放大（WA）/读放大（RA）定量账本；Position Delete、Equality Delete 与 V3 Deletion Vector；`Sequence Number` 代数规则；`DeleteFileIndex` 五维索引与 `DeleteFilter` 单飞加载（Single-Flight，并发复用同一次加载） |
+| 第 05 章 | [05-rest-catalog-opendal-and-tradeoffs.md](05-rest-catalog-opendal-and-tradeoffs.md) | REST Catalog、OpenDAL 与 DataFusion 联动 | 六种 Catalog 对比；REST Catalog 与 Credential Vending；`FileIO`（统一文件读写层，`OnceLock` 单次延迟初始化 + `typetag` trait 序列化）与 OpenDAL `PrefixedStorage`；DataFusion 对接契约与 5 条 Rust 系统设计范式 |
+| 第 06 章 | [06-production-tuning-pitfalls-and-faq.md](06-production-tuning-pitfalls-and-faq.md) | 生产调优、表维护实战、排错指南与十大 FAQ | 四大表维护支柱（Compaction 小文件合并 / Manifest Rewrite / ExpireSnapshots 过期快照清理 / Orphan Cleanup 孤儿文件清理安全窗口）；全量参数调优矩阵；五大故障排错处方；十大高频架构/面试深水题 |
 | 附录 | [glossary.md](glossary.md) | 核心术语表（Glossary） | 28 个高频湖仓与 Rust 系统工程术语，分类汇总中英文对照、通俗释义、工程例子与章节索引 |
 
 ---
@@ -58,7 +58,7 @@
 ## 按角色推荐阅读路径
 
 - **后端 / 分布式系统工程师（从零入坑湖仓）**：按顺序通读 `00 -> 01 -> 02 -> 03 -> 04 -> 05 -> 06`，遇到陌生缩写随时翻阅 [glossary.md](glossary.md)。
-- **数据平台工程师 / DBA（关注生产落地与排障）**：重点精读 `01`（快照与提交）、`04`（CoW/MoR 权衡）与 `06`（四大维护任务、参数矩阵与五大故障处方）。
+- **数据平台工程师 / DBA（数据库管理员，关注生产落地与排障）**：重点精读 `01`（快照与提交）、`04`（CoW/MoR 权衡）与 `06`（四大维护任务、参数矩阵与五大故障处方）。
 - **架构师 / 技术面试备战**：速览 `00`（湖仓三国杀）、`02`（隐藏分区与 Field ID）、`04`（Sequence Number 与 DV）、`05`（REST Catalog 终局）及 `06` 末尾的十大硬核 FAQ。
 
 ---
@@ -85,6 +85,11 @@
                      ▼  [05] FileIO + Apache OpenDAL
              AWS S3 / GCS / OSS / ADLS / HDFS
 ```
+
+> **图注（首次出现术语速览）**：
+> - **Spark / Flink / Trino / RisingWave / PyIceberg**：主流湖仓计算引擎与客户端，分别覆盖离线批处理（Spark）、流计算（Flink、Rust 流数据库 RisingWave）、交互式 SQL（Trino）和 Python 生态（PyIceberg）。
+> - **Pos / Eq / V3 DV**：分别是 Position Delete、Equality Delete 与 V3 Deletion Vector 的缩写，统称删除文件（Delete Files）。
+> - **GCS / OSS / ADLS / HDFS**：分别是 Google Cloud Storage、阿里云对象存储、Azure Data Lake Storage（微软云数据湖存储）与 Hadoop 分布式文件系统。
 
 
 ---
@@ -119,14 +124,14 @@
 
 ### 读懂 Iceberg 的第一课：对象存储的物理规则
 
-要真正理解为什么 Iceberg 长成今天这样，必须先忘掉本地 POSIX 文件系统（ext4 / XFS）的直觉，记住云对象存储（S3 / GCS / OSS）的四条铁律：
+要真正理解为什么 Iceberg 长成今天这样，必须先忘掉本地 POSIX（类 Unix 标准文件系统接口，如 Linux 的 ext4 / XFS）文件系统的直觉，记住云对象存储（S3 / GCS / OSS）的四条铁律：
 
 1. **扁平的 Key-Value 空间，没有真正的“目录”**
    你在 S3 控制台看到的 `s3://bucket/orders/dt=2026-01-01/part-001.parquet`，底层并不是一棵目录树，而是一张巨大的分布式 **有序键索引（Sorted Key Index）**，完整的路径字符串就是 Key。所谓的“列出某个目录”（`ListObjectsV2`），本质是在分布式索引上按前缀扫描，每次最多返回 1,000 个 Key。
 2. **对象完全不可变（Immutable）**
    你不能打开 S3 上一个 256 MiB 的 Parquet 文件，只修改第 100 KB 处的 4 个字节。任何修改都必须上传一个全新的对象，或者完整覆写整个 Key。
 3. **没有原子的跨文件操作，也没有原子的目录 `rename`**
-   本地 Linux 上 `mv /tmp/dir /data/dir` 只是改一下父目录的 inode 指针，耗时微秒级且原子；但在 S3 上“重命名一个包含 1,000 个文件的目录”，实际是发起 1,000 次计费的 `CopyObject` 再批量调用 `DeleteObjects`（S3 删除本身免费且支持单次批量删 1,000 个 Key）——不仅产生 1,000 次 COPY 请求费，更致命的是**非原子**：中途崩溃就会留下一半旧数据、一半新数据的灾难现场。（注：即便 AWS S3 在 2024 年新增了单对象条件写 `If-None-Match` / `If-Match`，也只能保护单文件防覆盖，仍无法实现跨多文件原子目录替换或统一多表治理，因此 Iceberg 依然以 Catalog CAS 为核心协调层。）
+   本地 Linux 上 `mv /tmp/dir /data/dir` 只是改一下父目录的 inode（索引节点）指针，耗时微秒级且原子；但在 S3 上“重命名一个包含 1,000 个文件的目录”，实际是发起 1,000 次计费的 `CopyObject` 再批量调用 `DeleteObjects`（S3 删除本身免费且支持单次批量删 1,000 个 Key）——不仅产生 1,000 次 COPY 请求费，更致命的是**非原子**：中途崩溃就会留下一半旧数据、一半新数据的灾难现场。（注：即便 AWS S3 在 2024 年新增了单对象条件写 `If-None-Match`（对象不存在时才写入） / `If-Match`（仅当对象版本标识匹配时才覆盖），也只能保护单文件防覆盖，仍无法实现跨多文件原子目录替换或统一多表治理，因此 Iceberg 依然以 Catalog CAS 为核心协调层。）
 4. **单次 HTTP 往返延迟高，但大块顺序吞吐极高**
    从 S3 读 1 KB 数据（首字节延迟 TTFB 往往要 15–50 ms）和读 4 MiB 数据耗时相差不大；同时，单个前缀还有请求速率上限（以 AWS S3 为例，单个分区前缀默认 3,500 PUT/COPY/POST/DELETE 次/秒、5,500 GET/HEAD 次/秒，超过就报 `503 SlowDown`）。
 
@@ -160,12 +165,12 @@
 
 | 对比维度 | Hive 目录表 | Apache Iceberg | Delta Lake | Apache Hudi |
 | :--- | :--- | :--- | :--- | :--- |
-| **元数据拓扑结构** | 目录遍历 + HMS 分区表 | **三层不可变元数据树**（JSON + Avro） | **线性事务日志**（JSON + Parquet Checkpoint） | **时间线（Timeline）** + 元数据表/索引 |
-| **原子提交机制** | 无（依赖伪 rename） | **Catalog 层原子 CAS 指针切换** | 早期靠存储层 `PUT-if-absent` / 锁，现增 Catalog Managed Commits | Timeline 状态机 + 锁提供者（ZK/HMS/DynamoDB） |
-| **隐藏分区与分区演进** | 不支持（改分区需全表重写） | **原生核心特性**（多 `spec_id` 共存，零重写） | 传统显式分区，现主打 **Liquid Clustering** | 支持分区与索引，配置组合较复杂 |
-| **Schema 演进安全机制** | 按列名/位置（易踩坑） | **原生强制全局唯一 Field ID** | 需开启 Column Mapping 才启用 ID 映射 | 基于 Avro Schema 演进规则 |
-| **行级更新与删除** | 几乎不支持 | CoW + MoR（位置/等值删除 + V3 删除向量，详见第 04 章） | CoW + Deletion Vector（Roaring Bitmap 位图） | **原生偏重流式 Upsert**（建表二选一 CoW/MoR + 日志块） |
-| **跨引擎中立性与生态** | 绑定 HMS | **行业最大公约数**（Spark/Flink/Trino/Snowflake/BigQuery/AWS S3 Tables/DataFusion） | Databricks/Spark 生态最强，借 UniForm 兼容 Iceberg | Flink/Spark 流式 CDC 入湖常见 |
+| **元数据拓扑结构** | 目录遍历 + HMS 分区表 | **三层不可变元数据树**（JSON + Avro） | **线性事务日志**（JSON + Parquet Checkpoint 全量检查点） | **时间线（Timeline）** + 元数据表/索引 |
+| **原子提交机制** | 无（依赖伪 rename） | **Catalog 层原子 CAS 指针切换** | 早期靠存储层 `PUT-if-absent`（不存在才创建的原子写） / 锁，现增 Catalog Managed Commits | Timeline 状态机 + 锁提供者（ZK 分布式协调服务 / HMS / AWS DynamoDB） |
+| **隐藏分区与分区演进** | 不支持（改分区需全表重写） | **原生核心特性**（多 `spec_id` 共存，零重写） | 传统显式分区，现主打 **Liquid Clustering（自适应动态聚类）** | 支持分区与索引，配置组合较复杂 |
+| **Schema 演进安全机制** | 按列名/位置（易踩坑） | **原生强制全局唯一 Field ID** | 需开启 Column Mapping（列 ID 映射）才启用 ID 映射 | 基于 Avro Schema 演进规则 |
+| **行级更新与删除** | 几乎不支持 | CoW + MoR（位置/等值删除 + V3 删除向量，详见第 04 章） | CoW + Deletion Vector（Roaring Bitmap 位图） | **原生偏重流式 Upsert（更新或插入）**（建表二选一 CoW/MoR + 日志块） |
+| **跨引擎中立性与生态** | 绑定 HMS | **行业最大公约数**（Spark/Flink/Trino/Snowflake/BigQuery/AWS S3 Tables/DataFusion） | Databricks/Spark 生态最强，借 UniForm（多格式元数据兼容层）兼容 Iceberg | Flink/Spark 流式 CDC（数据库变更捕获）入湖常见 |
 
 **为什么 Apache Iceberg 最终赢得了“跨引擎互操作事实标准”？**
 
@@ -180,17 +185,17 @@
 
 ### 为什么生态需要 `iceberg-rust`，而不是只用成熟的 `iceberg-java`？
 
-Apache Iceberg 最早由 Netflix 用 Java 实现，长期以来 `iceberg-java` 是唯一的官方参考实现。如果你只用 Spark 和 Flink，Java 版已经非常成熟。但过去五年，数据基础设施底层正在发生一场深刻的技术栈重构：**新一代高性能分析引擎、流计算引擎和本地分析工具不再基于 JVM，而是基于 Rust 和 C++**——典型代表包括 Apache DataFusion、RisingWave、GreptimeDB、DuckDB（以及 BE 为 C++ 的 StarRocks），外加 Python 数据科学栈（PyIceberg、Polars、Ray）。
+Apache Iceberg 最早由 Netflix 用 Java 实现，长期以来 `iceberg-java` 是唯一的官方参考实现。如果你只用 Spark 和 Flink，Java 版已经非常成熟。但过去五年，数据基础设施底层正在发生一场深刻的技术栈重构：**新一代高性能分析引擎、流计算引擎和本地分析工具不再基于 JVM，而是基于 Rust 和 C++**——典型代表包括 Apache DataFusion、RisingWave、GreptimeDB、DuckDB（以及 BE 后端为 C++ 的 StarRocks），外加 Python 数据科学栈（PyIceberg、Polars 数据框引擎、Ray 分布式计算框架）。
 
 在 `iceberg-rust` 出现之前，这些非 JVM 引擎想读写 Iceberg 表，面临极其尴尬的二选一：
 
 1. **通过 JNI（Java 本地接口）在进程里硬塞一个 JVM**：
-   - 启动一次 JVM 动辄耗时数百毫秒到数秒，在 Serverless 函数、短命 CLI 或高密度微服务容器里完全不可接受；
+   - 启动一次 JVM 动辄耗时数百毫秒到数秒，在 Serverless（无服务器弹性函数）、短命 CLI（命令行工具）或高密度微服务容器里完全不可接受；
    - 内存被切成“堆外原生内存 + JVM 堆内存”两份，数据在 Parquet/Arrow 与 JVM 对象之间来回序列化拷贝，吞吐腰斩，还要承受不可预测的垃圾回收停顿（GC Stop-The-World）。
 2. **每个引擎自己从头照着规范手写一遍 Iceberg 解析器**：
    - Iceberg 规范包含复杂的 Field ID 嵌套映射、Inclusive/Strict 谓词投影、V1/V2/V3 兼容、Sequence Number 删除语义和 OCC 冲突重试。各家各自重写不仅人力浪费，极易出现细微的规范偏差（Subtle Bug），最终导致“引擎 A 写的表，引擎 B 读出错误结果”的生态分裂。
 
-`iceberg-rust` 的定位非常清晰：**成为整个非 JVM 世界的 Apache 官方参考内核——零 GC、全异步、原生基于 Apache Arrow 内存布局，并能同时服务 Rust 引擎与 Python（通过 PyO3 绑定库 `pyiceberg-core` 为 PyIceberg 及上层 Polars 加速核心路径）**。
+`iceberg-rust` 的定位非常清晰：**成为整个非 JVM 世界的 Apache 官方参考内核——零 GC、全异步、原生基于 Apache Arrow 内存布局，并能同时服务 Rust 引擎与 Python（通过 PyO3 跨语言绑定框架构建的 `pyiceberg-core` 为 PyIceberg 及上层 Polars 加速核心路径）**。
 
 ```text
   ┌──────────────────────────────────────────────────────────────┐
@@ -215,16 +220,21 @@ Apache Iceberg 最早由 Netflix 用 Java 实现，长期以来 `iceberg-java` �
           AWS S3       Google GCS     Aliyun OSS    ADLS / HDFS/FS
 ```
 
+> **图注（首次出现术语速览）**：
+> - **Arrow `RecordBatch`**：Apache Arrow 的内存数据批次结构，把若干行按列连续存放在内存中，便于向量化计算与零拷贝交接。
+> - **Glue / S3Tables**：分别是 AWS 托管的元数据目录服务（AWS Glue）与原生托管 Iceberg 表服务（AWS S3 Tables）。
+> - **Trait**：Rust 语言的接口抽象机制，类似 Java 的 Interface，用于解耦核心逻辑与具体存储实现；图末 **FS** 指本地文件系统（File System）。
+
 ### `iceberg-rust` 的模块化 Workspace 设计
 
-在 `iceberg-rust`（以 `v0.10.1` 为基准）的代码组织中，开发者刻意没有把所有功能塞进一个巨型包，而是通过 Cargo Workspace 拆分成职责极其正交的独立 Crate：
+在 `iceberg-rust`（以 `v0.10.1` 为基准）的代码组织中，开发者刻意没有把所有功能塞进一个巨型包，而是通过 Cargo Workspace（Rust 多包统一工作空间）拆分成职责极其正交的独立 Crate（Rust 编译单元与库包）：
 
 | 模块路径 | Crate 名称 | 核心职责 | 设计意图 |
 | :--- | :--- | :--- | :--- |
 | `crates/iceberg` | `iceberg` | 表规范（V1/V2/V3）、表达式与裁剪求值器、扫描规划、Arrow 读写器、Writer 管线、事务 OCC、CoW 重写、元数据表检查 | 核心库零云厂商重依赖，仅内置 `LocalFsStorage`、`MemoryStorage` 与 `MemoryCatalog` |
-| `crates/storage/opendal` | `iceberg-storage-opendal` | 基于 Apache OpenDAL 适配 S3、GCS、OSS、ADLS、HDFS、HuggingFace | 用 Cargo Feature（`opendal-s3` 等）按需编译，避免引入无用 SDK |
-| `crates/catalog/rest` | `iceberg-catalog-rest` | 标准 REST Catalog 客户端（OAuth2、SigV4、Vended Credentials、409 重试信号） | 跨引擎互操作的首选生产 Catalog |
-| `crates/catalog/{glue,hms,sql,s3tables}` | `iceberg-catalog-*` | AWS Glue、Hive Metastore Thrift、SQLx（SQLite/PG）、AWS S3 Tables | 兼容存量生态与云原生托管服务 |
+| `crates/storage/opendal` | `iceberg-storage-opendal` | 基于 Apache OpenDAL 适配 S3、GCS、OSS、ADLS、HDFS、HuggingFace | 用 Cargo Feature（编译期可选特性开关，如 `opendal-s3`）按需编译，避免引入无用 SDK（软件开发工具包） |
+| `crates/catalog/rest` | `iceberg-catalog-rest` | 标准 REST Catalog 客户端（OAuth2 授权协议、SigV4 请求签名、Vended Credentials 临时凭证、409 重试信号） | 跨引擎互操作的首选生产 Catalog |
+| `crates/catalog/{glue,hms,sql,s3tables}` | `iceberg-catalog-*` | AWS Glue、Hive Metastore Thrift（跨语言 RPC 通信协议）、SQLx（Rust 异步 SQL 驱动，支持 SQLite/PostgreSQL）、AWS S3 Tables | 兼容存量生态与云原生托管服务 |
 | `crates/integrations/cache-moka` | `iceberg-cache-moka` | 基于 Moka 的 Manifest / ManifestList 内存缓存（默认 32 MiB） | 可插拔加速常驻查询服务的扫描规划 |
 | `bindings/python` | `pyiceberg_core_rust` (`pyiceberg-core`) | 基于 PyO3 向 Python 生态暴露原生 Rust 加速模块 | 为 PyIceberg 及上层 Polars 提供原生核心加速 |
 
@@ -235,10 +245,10 @@ Apache Iceberg 最早由 Netflix 用 Java 实现，长期以来 `iceberg-java` �
 1. **规范严格对齐 vs 发挥 Rust 语言优势**
    `iceberg-rust` 必须在字节级严格对齐 V1/V2（以及正在逐步落地的 V3）规范，确保 Spark 写的表能被 DataFusion 正确读出，`iceberg-rust` 提交的快照能被 Trino 和 Snowflake 立刻识别。但在进程内架构上，它彻底抛弃了 Java 的阻塞 IO 与深层继承，全面拥抱：
    - **类型系统消灭非法状态**：用 Rust 枚举和组合结构体在编译期杜绝半空字段；
-   - **全异步流式管线（Async Stream + Backpressure）**：边规划 Manifest、边读取 Parquet、边向下游吐 Arrow `RecordBatch`，不再需要先把百万任务全装进堆内存；
+   - **全异步流式管线（Async Stream + Backpressure 背压，下游消费慢时自动限速上游）**：边规划 Manifest、边读取 Parquet、边向下游吐 Arrow `RecordBatch`，不再需要先把百万任务全装进堆内存；
    - **IO 与 CPU 运行时隔离**：把网络下载放进 `runtime.io()`，把 Avro/Parquet 解码与谓词裁剪放进 `runtime.cpu()`，防止计算密集型任务饿死网络协程。
 2. **显式拼装组件 vs 开箱即用全家桶**
-   拆分成核心库 + 独立 Storage Crate + 独立 Catalog Crate 的代价，是业务代码初始化时需要显式注入 `StorageFactory`（如 `OpenDalStorageFactory::S3`）和 `CatalogBuilder`；换来的收益是极小的二进制体积、极快的增量编译速度，以及极其清晰的依赖边界（你甚至可以轻松插拔自定义存储或企业内部 KMS 加密客户端）。
+   拆分成核心库 + 独立 Storage Crate + 独立 Catalog Crate 的代价，是业务代码初始化时需要显式注入 `StorageFactory`（如 `OpenDalStorageFactory::S3`）和 `CatalogBuilder`；换来的收益是极小的二进制体积、极快的增量编译速度，以及极其清晰的依赖边界（你甚至可以轻松插拔自定义存储或企业内部 KMS 密钥管理服务加密客户端）。
 
 ---
 
@@ -247,10 +257,10 @@ Apache Iceberg 最早由 Netflix 用 Java 实现，长期以来 `iceberg-java` �
 ### 它能带来什么？
 
 1. **显著的资源与延迟优化**
-   - **告别冷启动与 GC 停顿**：原生 Rust 二进制启动时间在毫秒级，常驻内存占用显著低于同等 JVM 服务且无 GC 停顿，P99 延迟曲线更为平稳，特别适合 Serverless 查询节点、嵌入式分析工具和高密度容器部署。
-   - **Arrow 内存零拷贝交接**：`parquet-rs` 将列块解码（以及必要的类型提升/删除过滤）为 Arrow `RecordBatch` 后，在移交给 DataFusion 执行 Join/Aggregation 或通过 Arrow C Data Interface 交给 Python 时，**只需传递缓冲区指针而无需行式反序列化拷贝**。
+   - **告别冷启动与 GC 停顿**：原生 Rust 二进制启动时间在毫秒级，常驻内存占用显著低于同等 JVM 服务且无 GC 停顿，P99（99% 请求的尾延迟）延迟曲线更为平稳，特别适合 Serverless 查询节点、嵌入式分析工具和高密度容器部署。
+   - **Arrow 内存零拷贝交接**：`parquet-rs`（Rust 官方 Parquet 读写库）将列块解码（以及必要的类型提升/删除过滤）为 Arrow `RecordBatch` 后，在移交给 DataFusion 执行 Join（表连接）/Aggregation（聚合计算）或通过 Arrow C Data Interface（跨语言零拷贝内存标准接口）交给 Python 时，**只需传递缓冲区指针而无需行式反序列化拷贝**。
 2. **一套数据，多引擎平等共享**
-   Flink 实时流式写入订单变更、Spark 离线跑 T+1（次日离线批处理）特征加工、DataFusion/Rust 微服务做亚秒级交互式查询、Snowflake/BigQuery 出管理层 BI 报表——全部指向 S3 上同一份 Iceberg 表，彻底省掉传统数仓里每天来回倒腾数据的 ETL 管道与多份存储账单。
+   Flink 实时流式写入订单变更、Spark 离线跑 T+1（次日离线批处理）特征加工、DataFusion/Rust 微服务做亚秒级交互式查询、Snowflake/BigQuery 出管理层 BI（商业智能）报表——全部指向 S3 上同一份 Iceberg 表，彻底省掉传统数仓里每天来回倒腾数据的 ETL（抽取-转换-加载）管道与多份存储账单。
 3. **跨云自由与极低存储成本**
    依托 Apache OpenDAL，同一套业务代码只需改几行配置就能在 AWS S3、GCS、OSS 和本地文件系统之间无缝切换，真正做到数据主权掌握在自己手里。
 
@@ -258,12 +268,12 @@ Apache Iceberg 最早由 Netflix 用 Java 实现，长期以来 `iceberg-java` �
 
 任何架构都有物理边界，选型前必须把以下三条红线划清楚：
 
-1. **Iceberg 不是低延迟 OLTP 数据库**
-   Iceberg 为分析型扫描（OLAP）和批量/微批写入设计。每一次提交都要在对象存储写不可变的元数据文件（Manifest、ManifestList、`metadata.json`），并向 Catalog 发起一次网络 CAS 请求，单次提交延迟通常在几十到几百毫秒；为了避免元数据碎片与 CAS 冲突，生产流式表通常建议将提交间隔控制在 **30–60 秒**（单表不建议长期超过每秒 1 次高频提交）。如果你的业务需要每秒几千次单行点改点查（如电商扣库存、账户余额转账），请坚定使用 PostgreSQL、MySQL 或 TiDB。
+1. **Iceberg 不是低延迟 OLTP（联机事务处理）数据库**
+   Iceberg 为分析型扫描（OLAP，联机分析处理）和批量/微批写入设计。每一次提交都要在对象存储写不可变的元数据文件（Manifest、ManifestList、`metadata.json`），并向 Catalog 发起一次网络 CAS 请求，单次提交延迟通常在几十到几百毫秒；为了避免元数据碎片与 CAS 冲突，生产流式表通常建议将提交间隔控制在 **30–60 秒**（单表不建议长期超过每秒 1 次高频提交）。如果你的业务需要每秒几千次单行点改点查（如电商扣库存、账户余额转账），请坚定使用 PostgreSQL、MySQL 或 TiDB。
 2. **开放格式意味着“表维护”不再是免费黑盒**
    在封闭数仓里，厂商在后台悄悄帮你合并小文件、清理过期快照、做数据聚类排序；而在自建开放 Iceberg 湖仓里，**这些运维动作不会自动发生**。你必须规划定期的 Compaction、Snapshot Expiration 和 Orphan File Cleanup（第 06 章会给出完整的生产运维手册与参数矩阵）。
 3. **`iceberg-rust` 与 `iceberg-java` 的成熟度差异**
-   在核心表规范（V1/V2 及大量 V3 特性）、多 Catalog 支持、两级流式裁剪、MoR 删除读取、分层 Writer 和 OCC 事务提交上，`iceberg-rust` 已经非常扎实；但相比沉淀近十年的 `iceberg-java`，它在高级表维护算子（如全自动 Z-Order Compaction、孤儿文件清理、复杂 Merge-Into 规划器）方面仍在快速补齐，目前生产中常见的组合是“核心读写与低延迟查询用 `iceberg-rust`，重型离线维护任务结合 Spark/托管 Catalog（如 AWS S3 Tables / Polaris）协同完成”。
+   在核心表规范（V1/V2 及大量 V3 特性）、多 Catalog 支持、两级流式裁剪、MoR 删除读取、分层 Writer 和 OCC 事务提交上，`iceberg-rust` 已经非常扎实；但相比沉淀近十年的 `iceberg-java`，它在高级表维护算子（如全自动 Z-Order 多维聚类排序 Compaction、孤儿文件清理、复杂 Merge-Into 条件合并写入规划器）方面仍在快速补齐，目前生产中常见的组合是“核心读写与低延迟查询用 `iceberg-rust`，重型离线维护任务结合 Spark/托管 Catalog（如 AWS S3 Tables / Polaris）协同完成”。
 
 ---
 
@@ -301,9 +311,9 @@ Apache Iceberg 最早由 Netflix 用 Java 实现，长期以来 `iceberg-java` �
 > **所有文件和元数据节点一经写盘永不修改（Immutable）；每次写事务只在后台静默写出新增的数据文件和少量新元数据节点，并复用未变更的历史子树；最后，仅仅通过一次原子的单指针切换（Compare-And-Swap，简称 CAS），让整张表瞬间从旧版本跳变到新版本。**
 
 把 Iceberg 想象成对象存储上的 Git：
-- 你往仓库里提交代码时，Git 绝不会覆盖历史 commit 的 blob 和 tree，而是写出新的 blob/tree，最后原子移动 `refs/heads/main` 指针；
+- 你往仓库里提交代码时，Git 绝不会覆盖历史 commit 的 blob（文件内容对象）和 tree（目录树对象），而是写出新的 blob/tree，最后原子移动 `refs/heads/main` 指针；
 - 正在 `git checkout` 旧提交的人完全不受影响，因为旧提交指向的所有对象纹丝不动；
-- 如果两个同事同时 `git push`，后推的人会被服务器拒绝（Non-Fast-Forward），拉取最新提交重新变基（Rebase）后再推一次即可。
+- 如果两个同事同时 `git push`，后推的人会被服务器拒绝（Non-Fast-Forward，非快进冲突，表示远端已有新提交），拉取最新提交重新变基（Rebase）后再推一次即可。
 
 这就是 Iceberg **乐观并发控制（OCC）+ 不可变元数据树** 的灵魂。
 
@@ -315,9 +325,9 @@ Apache Iceberg 最早由 Netflix 用 Java 实现，长期以来 `iceberg-java` �
 
 | 层级 | 格式 | 典型大小 | 读写模式 | 为什么选它？ |
 | :--- | :--- | :--- | :--- | :--- |
-| **TableMetadata** | **JSON**（可选 Gzip） | 几 KB – 数 MB | 每次加载表读 1 个文件，人类/跨语言调试频繁 | 极易被任意语言与 HTTP REST Catalog 服务端解析，结构清晰、可读性好 |
+| **TableMetadata** | **JSON**（可选 Gzip 压缩） | 几 KB – 数 MB | 每次加载表读 1 个文件，人类/跨语言调试频繁 | 极易被任意语言与 HTTP REST Catalog 服务端解析，结构清晰、可读性好 |
 | **ManifestList / ManifestFile** | **Avro**（二进制行式） | 几十 KB – 几 MB | 顺序流式全量读取每条文件记录 | 比 JSON 紧凑 5–10 倍、解析速度快一个数量级；相比列式 Parquet，它极适合按行流式读取“路径 + 分区 + 统计”记录，且自带 Schema 支持演进 |
-| **DataFile / DeleteFile** | **Parquet**（二进制列式） | 128 MiB – 512 MiB | 只读查询涉及的少数列（列裁剪）+ 压缩存储 | 列式编码（字典/RLE/Zstd）带来 5–15 倍压缩比，支持 Row Group / Page Index / Bloom Filter 内部裁剪 |
+| **DataFile / DeleteFile** | **Parquet**（二进制列式） | 128 MiB – 512 MiB | 只读查询涉及的少数列（列裁剪）+ 压缩存储 | 列式编码（字典/RLE 游程编码/Zstd 现代压缩算法）带来 5–15 倍压缩比，支持 Row Group（行组）/ Page Index（页级索引）/ Bloom Filter 内部裁剪 |
 
 ---
 
@@ -363,9 +373,9 @@ Apache Iceberg 最早由 Netflix 用 Java 实现，长期以来 `iceberg-java` �
 
 | 核心字段 | 类型 / 语义 | 工程作用 |
 | :--- | :--- | :--- |
-| `format_version` | `V1` / `V2` / `V3` | 决定启用的协议能力：V1 为基础分析表，V2 引入 `sequence_number` 与 MoR Delete Files，V3 引入 Deletion Vector、Row Lineage 与默认值 |
-| `table_uuid` | `Uuid` | 表的全局唯一身份。防止“表被删后重建同名表”导致旧客户端误写 |
-| `location` | `String` | 表根存储 URI（如 `s3://bucket/warehouse/db/orders`） |
+| `format_version` | `V1` / `V2` / `V3` | 决定启用的协议能力：V1 为基础分析表，V2 引入 `sequence_number` 与 MoR Delete Files，V3 引入 Deletion Vector、Row Lineage（行级血缘，为每行赋予全局唯一稳定 ID）与默认值 |
+| `table_uuid` | `Uuid`（全局唯一标识） | 表的全局唯一身份。防止“表被删后重建同名表”导致旧客户端误写 |
+| `location` | `String` | 表根存储 URI（统一资源定位路径，如 `s3://bucket/warehouse/db/orders`） |
 | `last_sequence_number` | `i64` | 表级序列号高水位（V2+ 每次提交递增；V1 恒为 0）。具体某条 Delete 能否作用于某数据文件，由各自 `ManifestEntry` 上的数据序列号判定 |
 | `last_updated_ms` | `i64` | 元数据最后更新的毫秒时间戳 |
 | `last_column_id` / `last_partition_id` | `i32` / `i32` | 已分配的最大列 ID 与分区字段 ID，新增时严格递增、永不复用 |
@@ -376,7 +386,7 @@ Apache Iceberg 最早由 Netflix 用 Java 实现，长期以来 `iceberg-java` �
 | `snapshot_log` / `metadata_log` | `Vec<SnapshotLog>` / `Vec<MetadataLog>` | 记录每次快照切换的时间戳，用于 `AS OF TIMESTAMP` 时间旅行和旧元数据垃圾回收 |
 | `refs` | `HashMap<String, SnapshotReference>` | Git 风格的分支（Branch）与标签（Tag）引用表，默认包含 `"main"` |
 | `properties` | `HashMap<String, String>` | 表级配置（如 `commit.retry.*`、`write.parquet.*`、`history.expire.*`） |
-| `statistics` / `partition_statistics` / `encryption_keys` / `next_row_id` | 统计 / 加密 / V3 行血缘 | 指向 Puffin 表统计与分区统计文件、表加密密钥，以及 V3 行级血缘（Row Lineage）自增 ID |
+| `statistics` / `partition_statistics` / `encryption_keys` / `next_row_id` | 统计 / 加密 / V3 行血缘 | 指向 Puffin（Iceberg 专用的二进制统计与索引容器文件）表统计与分区统计文件、表加密密钥，以及 V3 行级血缘（Row Lineage）自增 ID |
 
 ### 3.2 快照节点：`Snapshot`
 
@@ -400,7 +410,7 @@ Apache Iceberg 最早由 Netflix 用 Java 实现，长期以来 `iceberg-java` �
 - `content: ManifestContentType`：明确区分该 Manifest 追踪的是 **数据文件（`Data = 0`）** 还是 **删除文件（`Deletes = 1`）**；
 - `sequence_number` / `min_sequence_number` / `added_snapshot_id`：该 Manifest 在写出 ManifestList 时分配的提交序列号、其中所有存活文件的最小数据序列号，以及添加它的快照 ID；
 - `added_files_count` / `existing_files_count` / `deleted_files_count`（及对应的行数统计）：当表不存在活跃 Delete 文件时，无需打开 Manifest 即可秒级回答 `COUNT(*)` 类元数据汇总；
-- `partitions: Option<Vec<FieldSummary>>`：**第一级裁剪的核武器**！记录该 Manifest 中所有文件的分区字段下界（`lower_bound`）、上界（`upper_bound`）、是否含 `null` 与 `NaN`。扫描时如果分区范围不相交，连这个 Manifest 文件本身都不用下载；
+- `partitions: Option<Vec<FieldSummary>>`：**第一级裁剪的核武器**！记录该 Manifest 中所有文件的分区字段下界（`lower_bound`）、上界（`upper_bound`）、是否含 `null` 与 `NaN`（浮点数“非数字”特殊值）。扫描时如果分区范围不相交，连这个 Manifest 文件本身都不用下载；
 - `key_metadata` / `first_row_id`：分别用于加密 Manifest 密钥元数据与 V3 行级血缘。
 
 ### 3.4 文件清单条目：`ManifestEntry` 与 `DataFile`（存储在 ManifestFile 中）
@@ -501,7 +511,7 @@ Apache Iceberg 最早由 Netflix 用 Java 实现，长期以来 `iceberg-java` �
 - **不需要重算也不需要重新上传 Parquet 数据文件**；
 - **甚至连新写的 Manifest File `M_B` 都不需要重写**！因为 `FastAppendAction` 的重试状态 `State` 缓存了已写出的 `M_B`（且里面条目的 `snapshot_id` 与 `sequence_number` 留空以等待继承），重试时只需要读取 `S2` 的 ManifestList，把 `M_B` 追加进去生成一个几十 KB 的新 ManifestList `L_B'`，把断言更新为 `main == S2`，再次发起 CAS 即可毫秒级成功！
 
-`iceberg-rust` 使用 `backon` 实现带随机抖动（Jitter）的指数退避重试，参数直接由表属性控制：
+`iceberg-rust` 使用 `backon`（Rust 异步重试与退避库）实现带随机抖动（Jitter）的指数退避重试，参数直接由表属性控制：
 
 | 表属性名 | 默认值 | 含义与作用 |
 | :--- | :--- | :--- |
@@ -514,8 +524,8 @@ Apache Iceberg 最早由 Netflix 用 Java 实现，长期以来 `iceberg-java` �
 > 如果一个事务串联了两次 `fast_append()`，两次动作都会生成对 `main` 分支的 `RefSnapshotIdMatch` 断言。Catalog 校验的是提交前表的**初始基线状态**，因此 `Transaction::merge_requirements` 对同一目标（如同一个 `main` 分支）只保留**第一条**基线断言（`main == S1`），避免第二个动作基于事务本地中间态生成的断言导致必败冲突。
 >
 > **关键细节 2：超越简单追加的冲突校验与“未知提交状态”**
-> - **Append vs Overwrite/Delete 冲突校验**：纯 `FastAppend` 彼此无写写冲突，遇 `409` 可安全基于最新快照重试；但 `Overwrite` / `Delete` / `Merge` 必须按表的隔离级别（默认 `serializable`，或 `snapshot`）重校验期间并发快照是否改动了重叠数据，以防写偏斜（Write Skew）。
-> - **提交超时 / 5xx（CommitStateUnknown）**：若提交请求因网络超时或服务端 `500/502/504` 返回未知状态，客户端 **严禁删除刚写的 Parquet 文件，也不可盲目重试**（服务端可能已提交成功），而应重新 `load_table` 确认目标快照是否已落盘；真正失败废弃的中间 `L_B` 等文件由后台孤儿文件清理任务回收。
+> - **Append vs Overwrite/Delete 冲突校验**：纯 `FastAppend` 彼此无写写冲突，遇 `409` 可安全基于最新快照重试；但 `Overwrite` / `Delete` / `Merge` 必须按表的隔离级别（默认 `serializable` 可串行化隔离，或 `snapshot` 快照隔离）重校验期间并发快照是否改动了重叠数据，以防写偏斜（Write Skew）。
+> - **提交超时 / 5xx（HTTP 服务端错误，如 `CommitStateUnknown`）**：若提交请求因网络超时或服务端 `500/502/504` 返回未知状态，客户端 **严禁删除刚写的 Parquet 文件，也不可盲目重试**（服务端可能已提交成功），而应重新 `load_table` 确认目标快照是否已落盘；真正失败废弃的中间 `L_B` 等文件由后台孤儿文件清理任务回收。
 
 ---
 
@@ -535,7 +545,7 @@ Apache Iceberg 最早由 Netflix 用 Java 实现，长期以来 `iceberg-java` �
 - **Branch（分支）与 WAP（Write-Audit-Publish）模式**：
   1. **Write**：离线 ETL 任务不直接往 `main` 分支写，而是拉出一个临时分支 `audit_20260601` 写入今日数据（注：`iceberg-rust` v0.10.1 的 `fast_append` 目前默认写入 `main` 分支，多分支 WAP 写入需配合 Spark/Flink 等支持分支提交的引擎）；
   2. **Audit**：数据质量引擎在 `audit_20260601` 上运行完整性校验（行数波动、主键唯一性、空值率检查），此时线上 BI 报表读 `main` 完全不受影响；
-  3. **Publish**：校验通过后，若 `main` 仍是 `audit_20260601` 的祖先，可原子 Fast-Forward 合并到主分支（否则需 Cherry-pick 或重校验）；若校验失败，直接丢弃分支即可，脏数据永远不会流入生产！每个分支/标签均可独立配置 `max-ref-age-ms`、`min-snapshots-to-keep` 与 `max-snapshot-age-ms` 保留策略。
+  3. **Publish**：校验通过后，若 `main` 仍是 `audit_20260601` 的祖先，可原子 Fast-Forward（快进合并，直接前移主分支指针）到主分支（否则需 Cherry-pick 遴选单个快照变更或重校验）；若校验失败，直接丢弃分支即可，脏数据永远不会流入生产！每个分支/标签均可独立配置 `max-ref-age-ms`、`min-snapshots-to-keep` 与 `max-snapshot-age-ms` 保留策略。
 
 ### 5.3 读不阻塞写、写不阻塞读的快照隔离
 
@@ -621,7 +631,7 @@ Apache Iceberg 用两项极其优雅的设计，彻底驯服了这两头怪兽�
 | **用户是否需手写分区列过滤** | 必须手写，漏写即全表扫描 | 早期需手写；现推 **Liquid Clustering** 替代静态分区 | **完全不需要**（隐藏分区自动投影谓词） |
 | **中途修改分区策略（月改天）** | 建新表 + 全量历史 ETL 重写 | 传统分区需重写；Liquid Clustering 支持增量切换 | **纯元数据原地演进，0 字节历史重写** |
 | **重命名列 / 删后重建同名列** | 极易错位或复活僵尸数据 | 需显式开启 Column Mapping（`name` 或 `id` 模式） | **从第一天起强制全局唯一 Field ID** |
-| **嵌套 Struct/List/Map 演进** | 极其脆弱 | 开启 Column Mapping 后支持 | **所有嵌套子字段均分配独立 Field ID** |
+| **嵌套 Struct（结构体）/List（列表）/Map（映射）演进** | 极其脆弱 | 开启 Column Mapping 后支持 | **所有嵌套子字段均分配独立 Field ID** |
 | **S3 前缀打散防热点** | 不支持（路径强绑定分区值） | 支持随机前缀 | **支持 `write.object-storage.enabled` 哈希前缀** |
 
 ---
@@ -647,8 +657,8 @@ Iceberg 解决分区难题的思路非常干脆：**不要让用户自己维护�
 | :--- | :--- | :--- | :--- |
 | `Identity` | 原值透传（不做变换） | 低基数维度列（`country`、`region`、`tenant_id`） | `=`, `!=`, `<`, `<=`, `>`, `>=`, `IN` |
 | `Year` / `Month` / `Day` / `Hour` | 将 `date` / `timestamp` 截断为距离 `1970-01-01`（Epoch）的年/月/日/小时整数序数 | 时序日志、订单流水、埋点事件（最常用） | **保序单调**：支持全部范围比较与等值比较 |
-| `Bucket(N)` | 对源值计算 **32-bit Murmur3** 哈希，掩码去符号位后取模 `N`：`(murmur3_32(v) & 0x7FFFFFFF) % N` | 高基数列（`user_id`、`order_id`）均匀打散分桶 | **仅支持 `=` 和 `IN`**（哈希不保序，范围查询无法裁剪） |
-| `Truncate(W)` | 字符串截断到前 `W` 个 UTF-8 码点；整数按宽度 `W` 向下对齐 `v - ((v % W) + W) % W` | 前缀路由（如邮编前缀、URL 前缀、固定步长数值区间） | **保序单调**：支持范围比较与 `STARTS WITH` |
+| `Bucket(N)` | 对源值计算 **32-bit Murmur3（高速非加密哈希算法）** 哈希，掩码去符号位后取模 `N`：`(murmur3_32(v) & 0x7FFFFFFF) % N` | 高基数列（`user_id`、`order_id`）均匀打散分桶 | **仅支持 `=` 和 `IN`**（哈希不保序，范围查询无法裁剪） |
+| `Truncate(W)` | 字符串截断到前 `W` 个 UTF-8 码点（Unicode 字符单元）；整数按宽度 `W` 向下对齐 `v - ((v % W) + W) % W` | 前缀路由（如邮编前缀、URL 前缀、固定步长数值区间） | **保序单调**：支持范围比较与 `STARTS WITH` |
 | `Void` | 恒返回 `NULL` | V1 表中逻辑“删除”旧分区字段的占位符（V2 可直接从新 Spec 移除） | 不可裁剪 |
 
 ### 3.3 隐藏分区的灵魂：自动谓词投影（Predicate Projection）
@@ -776,7 +786,7 @@ Iceberg 解决分区难题的思路非常干脆：**不要让用户自己维护�
 - `name_to_id: HashMap<String, i32>`：大小写敏感的列名到 `field_id` 映射；
 - `lowercase_name_to_id: HashMap<String, Option<i32>>`：大小写不敏感查找（注意值类型是 `Option<i32>`——如果表里同时存在 `Amount` 和 `amount`，转小写冲突时会标记为 `None`，在 SQL 不区分大小写绑定时立刻报歧义错误，而不是静默猜错！）；
 - `id_to_name: HashMap<i32, String>`：反查当前逻辑列名；
-- `field_id_to_accessor: HashMap<i32, Arc<StructAccessor>>`：按 `field_id` O(1) 访问嵌套结构体成员；
+- `field_id_to_accessor: HashMap<i32, Arc<StructAccessor>>`：按 `field_id` O(1) 访问嵌套结构体成员（`Arc` 为 Rust 原子引用计数共享指针）；
 - `identifier_field_ids: HashSet<i32>`：表的主键/标识列 ID 集合（常用于 Equality Delete 与 Upsert）。
 
 ### 5.3 安全演进 vs 危险演进全矩阵
@@ -789,7 +799,7 @@ Iceberg 解决分区难题的思路非常干脆：**不要让用户自己维护�
 | **删除列（Drop）** | 允许 | 从新 Schema 移除 `field_id`；历史 Parquet 文件无需触碰，扫描投影直接跳过 |
 | **重命名列（Rename）** | 允许 | 新版 `Schema` 中同一 `field_id` 对应的 `NestedField.name` 改变，派生索引随之重建，纯元数据变更生效 |
 | **调整列顺序（Reorder）** | 允许 | 只改变 `StructType` 字段排列顺序，ID 映射不变 |
-| **类型拓宽（Promote）** | 允许 | 仅限无损拓宽：`int -> long`、`float -> double`、`decimal(P, S) -> decimal(P', S)`（`P' > P` 且小数位 `S` 不变），以及 V3 新增的 `date -> timestamp / timestamp_ns`；读取端解码 Arrow 时自动做安全类型提升 |
+| **类型拓宽（Promote）** | 允许 | 仅限无损拓宽：`int -> long`、`float -> double`、`decimal(P, S) -> decimal(P', S)`（`P' > P` 且小数位 `S` 不变），以及 V3 新增的 `date -> timestamp / timestamp_ns`（纳秒时间戳）；读取端解码 Arrow 时自动做安全类型提升 |
 | **可选性放宽** | 允许 | `required -> optional`（非空改可空）安全允许 |
 | **类型缩窄或跨族转换** | **禁止** | 如 `long -> int`、`double -> float`、`string -> int` 会破坏历史数据语义，必须显式新建列并回刷数据 |
 | **可空改非空** | **禁止** | `optional -> required` 可能因历史文件含 `NULL` 导致读取崩溃 |
@@ -955,7 +965,7 @@ Iceberg V3 把列默认值拆成了两个截然不同的字段，彻底解决了
 | `col STARTS WITH 'abc'` | 字符串 `upper_bound < 'abc'` 或截断前缀不重叠 | 字符串前缀截断边界需严格向上取整比较 |
 
 > **两个极易忽略的统计细节**：
-> 1. **浮点 `NaN` 陷阱**：在 IEEE 754 中 `NaN` 不参与常规大小比较。如果一个 Parquet 文件的浮点列里混进了 `NaN`，Writer 不能把它算进 `lower_bounds`/`upper_bounds`；因此当 `nan_value_counts > 0` 时，某些涉及浮点比较的规则必须格外小心，绝不能误判。
+> 1. **浮点 `NaN` 陷阱**：在 IEEE 754（国际浮点数标准）中 `NaN` 不参与常规大小比较。如果一个 Parquet 文件的浮点列里混进了 `NaN`，Writer 不能把它算进 `lower_bounds`/`upper_bounds`；因此当 `nan_value_counts > 0` 时，某些涉及浮点比较的规则必须格外小心，绝不能误判。
 > 2. **字符串上下界截断（Metrics Truncation）**：如果某列存的是 10 KB 的长 JSON 文本，直接把完整字符串塞进 Manifest 的 `lower_bound`/`upper_bound` 会让 Manifest 体积暴涨百倍。因此 Iceberg 默认只对前 100 列采集统计，且对字符串上下界按 **16 字节** 做前缀截断（`upper_bound` 截断后会把最后一个字符加 1，保证依然是严格上界，绝不漏数据）。
 
 ### 3.3 第 3 级裁剪：`ArrowReader` 的 Parquet IO 极致优化
@@ -964,9 +974,9 @@ Iceberg V3 把列默认值拆成了两个截然不同的字段，彻底解决了
 
 1. **零 `HEAD` 请求 + 单次 512 KiB 后缀预取**
    传统读 Parquet 要发 3 次 S3 请求：先 `HEAD` 问文件多大 -> 再 `GET` 末尾 8 字节拿 Footer 长度 -> 再 `GET` 完整 Footer。
-   而 `FileScanTask` 早已从 Manifest 拿到了精确的 `file_size_in_bytes`，配合 `DEFAULT_METADATA_SIZE_HINT = 512 KiB`，直接**一步到位发起一次尾部 512 KiB Range GET**，绝大多数 Parquet 文件的 Footer 和 Page Index 在一次 RTT 内全部到手！
+   而 `FileScanTask` 早已从 Manifest 拿到了精确的 `file_size_in_bytes`，配合 `DEFAULT_METADATA_SIZE_HINT = 512 KiB`，直接**一步到位发起一次尾部 512 KiB Range GET（HTTP 字节区间读取请求）**，绝大多数 Parquet 文件的 Footer 和 Page Index 在一次 RTT（网络往返时延）内全部到手！
 2. **Row Group + Page Index + Bloom Filter 三重内部过滤**
-   `ArrowReaderOptions` 默认支持开启 `row_group_filtering_enabled`、`row_selection_enabled`（基于 Parquet Offset/Column Index 跳页）与 `bloom_filter_enabled`。即使一个 512 MiB 文件里有 4 个 Row Group，如果只有第 3 个 Row Group 的第 5 个 Page 可能命中 `order_id = 987654321`，引擎就只下载那几百 KB 的压缩页！
+   `ArrowReaderOptions` 默认支持开启 `row_group_filtering_enabled`、`row_selection_enabled`（基于 Parquet Offset/Column Index 页偏移与页级统计索引跳页）与 `bloom_filter_enabled`。即使一个 512 MiB 文件里有 4 个 Row Group，如果只有第 3 个 Row Group 的第 5 个 Page 可能命中 `order_id = 987654321`，引擎就只下载那几百 KB 的压缩页！
 3. **Range Coalescing（区间合并）与并发拉取**
    假设查询选了 5 个列，它们在物理文件里相隔不远。如果发起 5 次小 Range GET，网络 RTT 叠加很浪费。`iceberg-rust` 对齐了 DataFusion 的经验参数：
    - **`DEFAULT_RANGE_COALESCE_BYTES = 1 MiB`**：只要相邻两个目标列块的间隙小于 1 MiB，直接合并成 1 次连续 Range GET，显著削减 S3 请求次数与尾延迟；
@@ -1013,14 +1023,18 @@ Iceberg V3 把列默认值拆成了两个截然不同的字段，彻底解决了
                      ArrowRecordBatchStream (边规划、边读盘、边计算!)
 ```
 
+> **图注（首次出现术语速览）**：
+> - **`mpsc`（Multi-Producer, Single-Consumer）**：多生产者单消费者异步通道，设定容量上限（有界）后可自动实现背压限流。
+> - **`try_buffer_unordered` / `try_flatten_unordered`**：Rust 异步流并发组合算子，支持并发拉取多个分片并在任一分片完成时立刻向下游输出。
+
 这套流水线蕴含了四个极为精湛的工程设计：
 
 1. **IO 线程池与 CPU 线程池显式隔离（`rt.io()` vs `rt.cpu()`）**
-   网络下载 Avro Manifest 放在 `rt.io()`，而耗 CPU 的 Avro 反序列化与 `InclusiveMetricsEvaluator` 表达式求值放在 `rt.cpu()`。这防止了密集的 CPU 解析计算长时间霸占 Tokio IO Worker 线程，导致其他 S3 网络回包超时。
+   网络下载 Avro Manifest 放在 `rt.io()`，而耗 CPU 的 Avro 反序列化与 `InclusiveMetricsEvaluator` 表达式求值放在 `rt.cpu()`。这防止了密集的 CPU 解析计算长时间霸占 Tokio（Rust 主流异步运行时）IO Worker 线程，导致其他 S3 网络回包超时。
 2. **有界通道提供天然背压（Backpressure）**
    数据流、删除流与最终任务流之间全部通过有界 `futures::channel::mpsc::channel` 连接。如果下游计算引擎（如 DataFusion）消费较慢，通道满后会自动反压暂停上游继续疯狂下载 Manifest，将常驻内存稳稳钉死在低水位。
 3. **自包含、可跨网络序列化的 `FileScanTask`**
-   每个 `FileScanTask` 都打包了读取该分片所需的全部扫描元数据：`file_path`、`file_size_in_bytes`、`schema`、`project_field_ids`、`predicate`、`deletes`、`partition`、`name_mapping` 与 `sort_order`。单机引擎可以直接喂给 `ArrowReader` 多线程消费；分布式引擎（如 Ballista / 分布式 DataFusion）只需把 `FileScanTask` 连同可序列化的 `FileIO`（携带存储配置与临时凭证）分发给 Worker 节点即可并行执行，Worker 不再需要访问 Catalog！
+   每个 `FileScanTask` 都打包了读取该分片所需的全部扫描元数据：`file_path`、`file_size_in_bytes`、`schema`、`project_field_ids`、`predicate`、`deletes`、`partition`、`name_mapping` 与 `sort_order`。单机引擎可以直接喂给 `ArrowReader` 多线程消费；分布式引擎（如 Ballista 分布式 DataFusion 引擎）只需把 `FileScanTask` 连同可序列化的 `FileIO`（携带存储配置与临时凭证）分发给 Worker 节点即可并行执行，Worker 不再需要访问 Catalog！
 4. **不可变元数据天然适配零失效缓存（`MokaObjectCacheProvider`）**
    由于 ManifestList 和 ManifestFile 一经写入就 **永不修改**，以文件路径作为缓存 Key 根本不存在“缓存脏数据”或“缓存失效通知”问题！`iceberg-rust` 在 `crates/integrations/cache-moka`（包名 `iceberg-cache-moka`）中内置了默认 **32 MiB** 的并发内存缓存，常驻查询服务在连续执行多条分析 SQL 时，连 Manifest Avro 文件都不用再从 S3 下载，扫描规划直接缩短到 **几毫秒**。
 
@@ -1046,7 +1060,7 @@ Iceberg V3 把列默认值拆成了两个截然不同的字段，彻底解决了
    - **现象**：表有 1,000 个文件，但写入时 `user_id` 完全随机。结果每个文件的 `min(user_id) ≈ 1`、`max(user_id) ≈ 100,000,000`。当你查询 `user_id = 42` 时，42 落在了所有 1,000 个文件的区间里，`InclusiveMetricsEvaluator` 只能全部放行！
    - **解法**：在写入或后台定期 Compaction 时，按高频过滤列配置 **SortOrder**（例如先按 `tenant_id`、再按 `event_time` 排序）；如果同时有 2–3 个高频过滤维度，则使用 **Z-Order / Hilbert 空间填充曲线** 聚类，把每个文件的 Min/Max 区间压缩到极窄且互不重叠。
 2. **陷阱二：高基数无序字符串（如随机 UUIDv4）点查**
-   - **现象**：UUIDv4 本身完全随机，Min/Max 几乎必然覆盖全空间（而按时间有序的 UUIDv7 或单调自增 ID 则对 Min/Max 剪枝极其友好）。
+   - **现象**：UUIDv4（完全随机生成的全局唯一标识）本身毫无顺序，Min/Max 几乎必然覆盖全空间（而按时间戳前缀有序的 UUIDv7 或单调自增 ID 则对 Min/Max 剪枝极其友好）。
    - **解法**：为高基数点查列在写 Parquet 时按列开启 **Bloom Filter**（`write.parquet.bloom-filter-enabled.column.<col>=true`，默认关闭），并在读取端保持 `ArrowReaderOptions::bloom_filter_enabled = true`，利用第 3 级布隆过滤器在 Row Group 层面拦截掉绝大部分无关数据块。
 3. **陷阱三：海量小文件压垮扫描规划阶段**
    - **现象**：流式作业每 5 秒写一个 100 KB 的 Parquet 文件，一个月产生 50 万个小文件、挂在 5,000 个小 Manifest 上。哪怕剪枝率高达 99%，光解析 5,000 个 Manifest 和并发打开剩余的 5,000 个小文件，规划与 RTT 开销依然极其惨烈。
@@ -1067,8 +1081,8 @@ Iceberg V3 把列默认值拆成了两个截然不同的字段，彻底解决了
 
 在纯日志追加（`INSERT`）的场景下，这再完美不过。但只要进入真实业务系统，你立刻就会撞上行级 `UPDATE` 和 `DELETE` 的刚需：
 
-- **合规删除（GDPR / CCPA）**：法规要求在 30 天内彻底抹除某位用户过去三年的全部行为与交易记录；
-- **实时 CDC 同步（Change Data Capture）**：上游 MySQL / PostgreSQL 订单表每秒产生数百条状态变更（“待支付 -> 已支付 -> 已退款”），需要通过 Debezium + Flink 实时同步进湖仓；
+- **合规删除（GDPR / CCPA 等欧美数据隐私法规）**：法规要求在 30 天内彻底抹除某位用户过去三年的全部行为与交易记录；
+- **实时 CDC 同步（Change Data Capture）**：上游 MySQL / PostgreSQL 订单表每秒产生数百条状态变更（“待支付 -> 已支付 -> 已退款”），需要通过 Debezium（开源数据库变更捕获组件）+ Flink 实时同步进湖仓；
 - **数据修正（Backfill / Correction）**：发现昨天写入的 50 条结算记录金额有误，需要原地订正。
 
 既然 S3 上一个 512 MiB 的 Parquet 文件不能原地抹掉其中的第 10,523 行，表格式该如何实现行级更新与删除？整个数据库与湖仓界沉淀出了两条截然相反的技术路线：
@@ -1101,7 +1115,7 @@ Iceberg V3 把列默认值拆成了两个截然不同的字段，彻底解决了
 | :--- | :--- | :--- | :--- |
 | **CoW / MoR 切换粒度** | **表级/操作级自由混用**（同一张表可写时走 MoR，后台走 CoW） | CoW 为主，开启 Deletion Vectors 即具备 MoR 能力 | **建表时二选一**（CoW 表或 MoR 表，后期切换表类型成本高） |
 | **MoR 物理删除格式** | **V2 Position Delete + Equality Delete + V3 Deletion Vector** | **Deletion Vector**（基于 Roaring Bitmap 位图） | Avro/Parquet 日志块（Log Files） |
-| **无索引流式直接删除** | **原生支持**（Equality Delete 无需先反查旧行号） | 写 DV 前通常需先定位目标文件路径与行号 | 依赖内置索引（Bloom / HBase / Bucket / Record Index）定位记录 |
+| **无索引流式直接删除** | **原生支持**（Equality Delete 无需先反查旧行号） | 写 DV 前通常需先定位目标文件路径与行号 | 依赖内置索引（Bloom / HBase 分布式键值库 / Bucket / Record Index）定位记录 |
 | **读时合并生态复杂度** | 读取器需支持 3 种删除形态与 Sequence Number 规则 | 读取器只需支持 Roaring Bitmap DV，实现相对简洁 | 读取器需合并 Parquet 基文件 + Avro 增量日志 |
 
 Apache Iceberg 的独到之处在于 **极致的灵活性**：你不需要在建表第一天就赌死自己是 CoW 表还是 MoR 表——同一个表可以白天由 Flink 以 MoR 模式秒级接入 CDC 变更，夜里由后台 Compaction 任务按 CoW 模式重写成干净的大 Parquet 文件；甚至可以配置 `DELETE` 走 MoR、`UPDATE` 走 CoW，按操作类型精细权衡。
@@ -1128,6 +1142,8 @@ Apache Iceberg 的独到之处在于 **极致的灵活性**：你不需要在建
     读法：直接加载为 DeleteVector，彻底取代零散的 Position Delete!
 ```
 
+> **图注（首次出现术语速览）**：**`RoaringTreemap`** 是 64 位压缩位图数据结构，能用极小内存存储海量被删行号，并直接转换为 Parquet `RowSelection` 在解码阶段跳过被删行（详见第 3.4 节）。
+
 ### 3.1 Position Deletes（位置删除，V2）
 
 - **结构**：包含两个保留 `field_id` 的固定语义列——`file_path`（`id = 2147483546`，被删行所在数据文件的完整路径）和 `pos`（`id = 2147483545`，从 0 开始的 64 位行号），外加可选的被删旧行 `row` 列；规范要求文件内按 `(file_path, pos)` 严格升序排列。
@@ -1137,7 +1153,7 @@ Apache Iceberg 的独到之处在于 **极致的灵活性**：你不需要在建
 ### 3.2 Equality Deletes（等值删除，V2）
 
 - **结构**：只存储业务主键列（在 `DataFile.equality_ids` 中记录参与匹配的 `field_id` 列表，例如 `[1]` 代表 `order_id`），每一行代表一个待删除的键值（注意规范中 Equality Delete 的 `NULL` 匹配 `NULL`）。
-- **优点**：**流式 CDC 写入的神器**！当 Flink 从 Kafka 收到一条 Debezium `DELETE { order_id: 10086 }` 消息时，**完全不需要去 S3 反查旧文件**，直接把 `10086` 刷进一个几 KB 的 Equality Delete 文件即可，写入端状态内存占用极低。
+- **优点**：**流式 CDC 写入的神器**！当 Flink 从 Kafka（分布式消息队列）收到一条 Debezium `DELETE { order_id: 10086 }` 消息时，**完全不需要去 S3 反查旧文件**，直接把 `10086` 刷进一个几 KB 的 Equality Delete 文件即可，写入端状态内存占用极低。
 - **缺点**：**读取代价最高**。
   1. **强制投影主键列**：哪怕用户的 SQL 是 `SELECT SUM(amount) FROM orders`（根本没选 `order_id`），读取器也**被迫把 `order_id` 列从 Parquet 里完整读出来**，才能和 Equality Delete 做等值比对；
   2. **逐行过滤与内存压力**：读取器必须加载所有适用于该数据文件的 Equality Delete，将其编译成过滤谓词或哈希表，对每一个 Arrow `RecordBatch` 做行级过滤。如果长期不 Compaction，堆积了数百万条 Equality Delete，查询时极易 OOM。
@@ -1147,7 +1163,7 @@ Apache Iceberg 的独到之处在于 **极致的灵活性**：你不需要在建
 V2 的 Position Delete 在高频小更新下仍有一个痛点：如果一个 512 MiB 的热点 Parquet 文件在一天内被零星删除了 50 次，就会挂着 50 个散落的微型 Position Delete 文件，读它之前要发 50 次小 IO。
 
 **Iceberg V3 引入了 Deletion Vector（DV）**（类似 Delta Lake 的 DV）：
-- 物理上以带 CRC 校验的便携 64 位 **Roaring Bitmap** 二进制块（Blob 类型 `deletion-vector-v1`）存放在 **Puffin** 文件中（多个数据文件的 DV 可以打包进同一个 Puffin 文件，靠 `content_offset` 和 `content_size_in_bytes` 精确定位）；
+- 物理上以带 CRC（循环冗余校验）的便携 64 位 **Roaring Bitmap** 二进制块（Blob 类型 `deletion-vector-v1`）存放在 **Puffin** 文件中（多个数据文件的 DV 可以打包进同一个 Puffin 文件，靠 `content_offset` 和 `content_size_in_bytes` 精确定位）；
 - 规范强制两条黄金不变量：**在任意单个快照下，每个数据文件最多只允许关联 1 个 Deletion Vector**，且 **V3 表禁止再新增 V2 Position Delete 文件**！新产生删除时，写入器把旧 DV 与新删行号做一次微秒级位图并集（Bitwise OR），生成唯一的新 DV 替换旧 DV，彻底消灭位置删除小文件碎片。
 
 ### 3.4 `RoaringTreemap` 如何把位置删除变成零拷贝 `RowSelection`？
@@ -1232,7 +1248,7 @@ V2 的 Position Delete 在高频小更新下仍有一个痛点：如果一个 51
 
 生产环境中有一个极其隐蔽的性能杀手：**同一个分区级 Position Delete 或 Equality Delete 文件，往往同时被 50 个数据文件引用**。当 `ArrowReader` 以 16 路并发读取这 50 个 `FileScanTask` 时，如果不做协调，16 个异步协程会在同一毫秒冲向 S3 发起 16 次完全重复的下载与解码（惊群效应，Thundering Herd）！
 
-`iceberg-rust` 在 `DeleteFilter` 中实现了一个极为经典的异步 **Single-Flight（单飞去重）+ RAII 防死锁状态机**：
+`iceberg-rust` 在 `DeleteFilter` 中实现了一个极为经典的异步 **Single-Flight（单飞去重）+ RAII（资源获取即初始化，对象离开作用域自动清理）防死锁状态机**：
 
 ```text
   16 个并发 Task 同时需要加载 delete_01.parquet
@@ -1255,6 +1271,10 @@ V2 的 Position Delete 在高频小更新下仍有一个痛点：如果一个 51
   [Cancel Safety]: 若首个 Task 中途取消或 Panic，
   PosDelLoadGuard 的 Drop 会自动清理 Loading 并唤醒等待者，绝不死锁!
 ```
+
+> **图注（首次出现术语速览）**：
+> - **`RwLock`**：读写锁，允许多个读并发，写时独占。
+> - **`OwnedNotified` / `Cancel Safety` / `Panic` / `Drop`**：分别是 Tokio 异步事件通知句柄、异步任务中途取消时的安全保障、Rust 运行时异常崩溃以及对象离开作用域时自动触发的析构清理函数。
 
 ### 5.3 CoW 重写引擎：`cow_rewrite`
 
@@ -1326,7 +1346,7 @@ V2 的 Position Delete 在高频小更新下仍有一个痛点：如果一个 51
 1. **谁来保管成千上万张表最新的 `metadata.json` 指针，并仲裁并发提交与访问权限？**
    这就是 **Catalog（元数据目录服务）** 的职责。你可以把它看作整个数据湖的“总登记处与交通警”：它管理 `prod.sales.orders -> s3://.../v42.metadata.json` 的映射，执行原子 CAS 指针切换，并校验谁有权读、谁有权写。
 2. **公有云对象存储五花八门，表格式内核如何用同一套代码通吃所有云？**
-   生产数据可能同时分布在 AWS S3、Google GCS、阿里云 OSS、Azure ADLS、自建 MinIO/HDFS 与本地开发磁盘上。在 `iceberg-rust` 中，这个问题由 **FileIO + Apache OpenDAL** 彻底解决——用一层极薄的异步抽象屏蔽所有底层存储协议、鉴权签名与重试细节。
+   生产数据可能同时分布在 AWS S3、Google GCS、阿里云 OSS、Azure ADLS、自建 MinIO（开源 S3 兼容对象存储）/HDFS 与本地开发磁盘上。在 `iceberg-rust` 中，这个问题由 **FileIO + Apache OpenDAL** 彻底解决——用一层极薄的异步抽象屏蔽所有底层存储协议、鉴权签名与重试细节。
 3. **Iceberg 只管“存数据、管版本、找文件”，谁来执行 SQL 的 `JOIN`、`GROUP BY`、窗口函数和复杂算子？**
    这就是 **计算引擎**（如 **Apache DataFusion**、Spark、Flink、Trino、RisingWave、DuckDB）的职责。表格式库把表解析成经过剪枝和删除合并的 **Apache Arrow `RecordBatch` 异步流**，计算引擎直接零拷贝接手执行向量化计算。
 
@@ -1336,20 +1356,20 @@ V2 的 Position Delete 在高频小更新下仍有一个痛点：如果一个 51
 
 ### 早期 Catalog 碎片化的噩梦
 
-在 Iceberg 发展的早期，Catalog 实现极其分裂：AWS 用户用 Glue、Hadoop 存量集群用 Hive Metastore（Thrift RPC）、小团队用 PostgreSQL JDBC、还有人直接用文件系统目录。这种碎片化在多语言湖仓时代造成了灾难性的互操作壁垒：
+在 Iceberg 发展的早期，Catalog 实现极其分裂：AWS 用户用 Glue、Hadoop 存量集群用 Hive Metastore（Thrift RPC）、小团队用 PostgreSQL JDBC（Java 数据库连接标准接口）、还有人直接用文件系统目录。这种碎片化在多语言湖仓时代造成了灾难性的互操作壁垒：
 
-1. **生态重度依赖 JVM 与厚重驱动**：虽然 Hive Metastore 的 Thrift RPC 协议本身跨语言，但其锁语义、历史 Hive jar 与 SerDe 生态深度绑定 JVM，JDBC 驱动也几乎只能跑在 JVM 上；每多出现一种新语言（Rust、Python、C++），社区就得把 Glue、HMS、JDBC、Nessie 全部从头重写并维护一遍。
-2. **客户端承担过多脏活，服务端零治理空间**：传统 Catalog 只是一个傻瓜 KV 存储（把表名映射到文件路径）。这意味着：
+1. **生态重度依赖 JVM 与厚重驱动**：虽然 Hive Metastore 的 Thrift RPC 协议本身跨语言，但其锁语义、历史 Hive jar（Java 归档包）与 SerDe（Hive 序列化/反序列化器）生态深度绑定 JVM，JDBC 驱动也几乎只能跑在 JVM 上；每多出现一种新语言（Rust、Python、C++），社区就得把 Glue、HMS、JDBC、Nessie（支持 Git 风格多表版本控制的目录服务）全部从头重写并维护一遍。
+2. **客户端承担过多脏活，服务端零治理空间**：传统 Catalog 只是一个傻瓜 KV（键值）存储（把表名映射到文件路径）。这意味着：
    - 客户端必须直接持有整桶 S3 的高权限 AccessKey/SecretKey（安全审计噩梦）；
    - 元数据合并、提交重试、多表原子事务、表指标上报全部散落在不同版本的客户端里，无法在服务端统一管控和升级。
 
 ### REST Catalog 开放规范的破局之道
 
-为了终结这种混乱，Apache Iceberg 社区制定了标准化的 **REST Catalog OpenAPI 规范**：**不管服务端底层用 PostgreSQL、FoundationDB 还是云厂商自研分布式库，对外全部只暴露一套标准的 HTTP/JSON REST API！**
+为了终结这种混乱，Apache Iceberg 社区制定了标准化的 **REST Catalog OpenAPI（标准 REST 接口描述规范）规范**：**不管服务端底层用 PostgreSQL、FoundationDB（分布式强一致事务键值库）还是云厂商自研分布式库，对外全部只暴露一套标准的 HTTP/JSON REST API！**
 
 | 对比维度 | Hive Metastore (HMS) | 云厂商私有 Catalog (Glue 等) | Apache Iceberg REST Catalog |
 | :--- | :--- | :--- | :--- |
-| **通信协议** | Thrift RPC（锁与生态偏重 JVM） | 各家私有 SDK 与 IAM 体系 | **标准 HTTP/JSON + OpenAPI** |
+| **通信协议** | Thrift RPC（锁与生态偏重 JVM） | 各家私有 SDK 与 IAM（身份与访问管理）体系 | **标准 HTTP/JSON + OpenAPI** |
 | **多语言接入成本** | 非 JVM 接入极其痛苦 | 每语言需维护独立云 SDK | **极低**（任何语言写 HTTP 客户端即可） |
 | **安全模型与凭证管理** | 弱（常需下发整桶密钥） | 强绑定单一云 IAM | **Credential Vending**（按表路径下发短期受限 Token） |
 | **服务端高级演进能力** | 几乎无 | 仅限自家云生态 | **服务端扫描规划、多表原子提交、统一审计与指标上报** |
@@ -1377,6 +1397,8 @@ REST Catalog 的 **Credential Vending（凭证售卖/动态下发）** 完美终
             │  ◄──────── 6. 返回 Parquet 字节流 ─────────────────┤
 ```
 
+> **图注（首次出现术语速览）**：**RBAC** 指基于角色的访问控制（Role-Based Access Control）；**STS** 指云安全令牌服务（Security Token Service），用于按需签发带有效期与路径限制的临时云凭证。
+
 整个过程中，客户端先通过 `GET /v1/config` 获取服务端的 `defaults`/`overrides` 配置与 `prefix`，加载表时在请求头携带 `X-Iceberg-Access-Delegation: vended-credentials`，服务端返回 `TableMetadata` 与带 `prefix` 字段的 `storage-credentials` 数组（长查询超过 15 分钟 STS 有效期时可通过 `GET .../tables/{t}/credentials` 续期）。客户端本地不需要配置任何长期 S3 密钥，拿到的临时凭证精确锁定在单张表的路径前缀内且自动过期，既满足最小权限原则，又免除了手工维护成百上千条 S3 Bucket Policy 的痛苦。
 
 ---
@@ -1385,25 +1407,25 @@ REST Catalog 的 **Credential Vending（凭证售卖/动态下发）** 完美终
 
 ### 3.1 `Catalog` 与 `CatalogBuilder`：六种实现一视同仁
 
-在 `iceberg-rust` 中，所有目录实现都统一实现了异步的 `Catalog` trait（包含命名空间 CRUD、表生命周期管理、以及核心原子提交入口 `update_table(&self, commit: TableCommit)`），并通过 `CatalogBuilder` 支持统一依赖注入：
+在 `iceberg-rust` 中，所有目录实现都统一实现了异步的 `Catalog` trait（包含命名空间 CRUD 增删改查、表生命周期管理、以及核心原子提交入口 `update_table(&self, commit: TableCommit)`），并通过 `CatalogBuilder` 支持统一依赖注入：
 - `with_storage_factory(Arc<dyn StorageFactory>)`：注入底层存储工厂；
-- `with_kms_client_factory(Arc<dyn KmsClientFactory>)`：为加密表（AES-GCM）注入 KMS 密钥客户端；
+- `with_kms_client_factory(Arc<dyn KmsClientFactory>)`：为加密表（AES-GCM，带认证的高速对称加密算法）注入 KMS 密钥客户端；
 - `with_runtime(Runtime)`：注入自定义 IO / CPU 隔离的 Tokio 运行时。
 
 `iceberg-rust` 内置了 6 种 Catalog 实现，覆盖了从单元测试到多云生产的全部形态：
 
 | Catalog 实现 | 所在 Crate | 原子 CAS 落地机制 | 典型适用场景 |
 | :--- | :--- | :--- | :--- |
-| `MemoryCatalog` | `iceberg` | 进程内 `Mutex` 锁住状态树 + 客户端写 `metadata.json` | 单元测试、本地原型 |
+| `MemoryCatalog` | `iceberg` | 进程内 `Mutex`（互斥锁）锁住状态树 + 客户端写 `metadata.json` | 单元测试、本地原型 |
 | `RestCatalog` / `RestSessionCatalog` | `iceberg-catalog-rest` | `POST` 发送 `requirements + updates`，服务端校验返回 `200` 或 `409 Conflict`（标记 `retryable=true`） | **生产首选标准**（Polaris、Lakekeeper、Unity、Tabular 等） |
 | `GlueCatalog` | `iceberg-catalog-glue` | AWS Glue `VersionId` 乐观条件更新 | AWS 存量 Glue 数据湖 |
-| `HmsCatalog` | `iceberg-catalog-hms` | 读取与 DDL 走 Hive Metastore Thrift（注：`v0.10.1` 中 `update_table` 尚未实现，返回 `FeatureUnsupported`） | 存量 Hadoop/Hive 只读兼容与过渡 |
+| `HmsCatalog` | `iceberg-catalog-hms` | 读取与 DDL（数据定义语言，如建表/改表）走 Hive Metastore Thrift（注：`v0.10.1` 中 `update_table` 尚未实现，返回 `FeatureUnsupported`） | 存量 Hadoop/Hive 只读兼容与过渡 |
 | `SqlCatalog` | `iceberg-catalog-sql` | 关系库事务 + `WHERE metadata_location = ?` 条件更新 | 轻量级自建（SQLite / PostgreSQL） |
 | `S3TablesCatalog` | `iceberg-catalog-s3tables` | AWS S3 Tables `UpdateTableMetadataLocation` API + `version_token` 乐观条件更新 | AWS 全托管表格桶 |
 
 ### 3.2 `FileIO`、`StorageFactory` 与 Apache OpenDAL 的三层解耦
 
-为了避免把 AWS SDK、GCP SDK、Azure SDK 全塞进核心 `iceberg` crate，`iceberg-rust` 把文件访问拆成了三层极简抽象：
+为了避免把 AWS SDK、GCP（谷歌云）SDK、Azure SDK 全塞进核心 `iceberg` crate，`iceberg-rust` 把文件访问拆成了三层极简抽象：
 
 1. **门面层 `FileIO`**：仅持有三个字段——`config: StorageConfig`、`factory: Arc<dyn StorageFactory>` 和 `storage: Arc<OnceLock<Arc<dyn Storage>>>`。
 2. **Trait 抽象层 `Storage` / `StorageFactory`**：定义 `read`、`reader`（支持随机 Range GET）、`write`、`writer`、`delete`、`delete_stream`（流式批量删孤儿文件）等核心原语。核心库仅自带零外部依赖的 `LocalFsStorage` 与 `MemoryStorage`。
@@ -1482,11 +1504,11 @@ REST Catalog 的 **Credential Vending（凭证售卖/动态下发）** 完美终
 2. **Coordinator 流式扫描规划**：调用 `table.scan().select(["tenant_id", "amount"]).with_filter(pred).build()?.plan_files()`，热节点直接命中 Moka 内存缓存，毫秒级剪枝产出 80 个 `FileScanTask`；
 3. **跨网络分发任务**：Coordinator 将 80 个 `FileScanTask` 连同可序列化的 `FileIO`（含 `StorageConfig`（注意其中携带短期临时 Vended Credentials，须通过加密内网 RPC 传输）和 `typetag` 标记的 `OpenDalStorageFactory`，不含连接池）切分下发给 10 台 Worker（每台 8 个任务）；
 4. **Worker 懒初始化并发读取**：每台 Worker 反序列化出 `FileIO` 后，首次读 S3 时通过 `OnceLock` 懒构建各自的 OpenDAL `Operator`，并发执行 512 KiB Footer 预取、1 MiB Range 合并与 `DeleteFilter` 单飞去重，产出 Arrow `RecordBatch` 流；
-5. **本地局部聚合 + Shuffle 汇总**：各 Worker 在本地完成局部 `SUM(amount)`，仅将极小的聚合中间结果 Shuffle 汇总返回用户——全链路无需 S3 `LIST` 请求，也不需要在集群各节点分发长期云密钥。
+5. **本地局部聚合 + Shuffle 汇总**：各 Worker 在本地完成局部 `SUM(amount)`，仅将极小的聚合中间结果通过 Shuffle（分布式节点间按 Key 重分布数据）汇总返回用户——全链路无需 S3 `LIST` 请求，也不需要在集群各节点分发长期云密钥。
 
 ### 4.3 企业级表加密与元数据缓存失效策略
 
-在金融、医疗与多租户 SaaS 场景中，仅靠云存储服务端加密（SSE-S3）往往不够，合规要求实现 **客户端端到端加密（Iceberg Table Encryption）**。按照 Iceberg 加密规范：
+在金融、医疗与多租户 SaaS（软件即服务）场景中，仅靠云存储服务端加密（SSE-S3）往往不够，合规要求实现 **客户端端到端加密（Iceberg Table Encryption）**。按照 Iceberg 加密规范：
 - 数据文件采用 **Parquet Modular Encryption（模块化列加密）**，Manifest 与 ManifestList 采用 **AES-GCM Stream 格式（AGS1）**；
 - 在表属性中配置 `encryption.key-id`（主密钥 ID）与 `encryption.data-key-length`（默认 16 字节即 AES-128，可选 AES-256），并在 `CatalogBuilder` 中通过 `with_kms_client_factory` 注入企业 KMS 客户端；密钥元数据保存在文件级 `key_metadata` 与 V3 表级 `encryption_keys` 中。`iceberg-rust` v0.10.1 已在 `crates/iceberg/src/encryption/` 实现了核心的 `AesGcmCipher`、AES-GCM 流与 KMS 抽象原语。
 
@@ -1496,7 +1518,7 @@ REST Catalog 的 **Credential Vending（凭证售卖/动态下发）** 完美终
 
 即使你不写表格式，通读 `iceberg-rust` 的架构也能提炼出 5 条极高价值的 Rust 大型系统设计经验：
 
-1. **用类型系统消灭非法状态（Make Illegal States Unrepresentable）**：用 `Option<SnapshotRowRange>` 打包 V3 的 `first_row_id` 与 `added_rows`，在编译期根除“半填状态”；用 `DeleteFileIndexState` 枚举清晰建模 `Populating / Populated(Box<...>) / Failed(Box<Error>)`，并用 `Box` 装箱大变体控制栈帧体积。
+1. **用类型系统消灭非法状态（Make Illegal States Unrepresentable）**：用 `Option<SnapshotRowRange>` 打包 V3 的 `first_row_id` 与 `added_rows`，在编译期根除“半填状态”；用 `DeleteFileIndexState` 枚举清晰建模 `Populating / Populated(Box<...>) / Failed(Box<Error>)`，并用 `Box`（Rust 堆内存智能指针）装箱大变体控制栈帧体积。
 2. **IO 与 CPU 运行时显式隔离**：`TableScan` 把 S3 网络拉取放进 `rt.io()`，把 Avro/Parquet 解码与表达式裁剪放进 `rt.cpu()`，防止计算密集型协程饿死网络心跳与超时检测。
 3. **`RwLock` + `Notify` + RAII 守卫实现取消安全的 Single-Flight**：`DeleteFilter` 的 `PosDelLoadGuard` 确保并发任务不重复下载同一 Delete 文件，且即便加载协程被外部 Cancel 或 Panic，`Drop` 仍会可靠唤醒全部等待者。
 4. **`StorageFactory` + `typetag` + `OnceLock` 解耦配置与运行时连接池**：让 `FileIO` 既能在进程内高效复用 HTTP 连接池，又能无缝序列化跨网络发往分布式 Worker。
@@ -1580,7 +1602,7 @@ REST Catalog 的 **Credential Vending（凭证售卖/动态下发）** 完美终
 
 > **严禁把孤儿文件清理的时间阈值（`older_than`）设得过短（如 10 分钟或 1 小时）！**
 > 原因：如果此时正好有一个慢速大任务正在往 S3 写 Parquet（已经写了 2 小时，还没来得及提交到 Catalog），这些在途文件在当前 `metadata.json` 里同样“未被引用”。如果你把清理阈值设成 1 小时，清理任务会直接把正在运行的正常任务的文件给删掉，导致其提交成功后整张表彻底损坏！
-> **生产铁律**：孤儿文件清理的 `older_than` 安全窗口必须严格大于最长写任务的运行时间，通常设为 **3 天（72 小时）及以上**。同时务必注意三类高危坑：URI Scheme 不一致（如 `s3://` vs `s3a://` 可能导致误判所有文件都是孤儿）、跨表共享底层文件（如 `snapshot` 迁移表），以及必须排除 `metadata/` 目录下的 Puffin 统计文件。
+> **生产铁律**：孤儿文件清理的 `older_than` 安全窗口必须严格大于最长写任务的运行时间，通常设为 **3 天（72 小时）及以上**。同时务必注意三类高危坑：URI Scheme（协议前缀，如 `s3://` vs `s3a://`）不一致可能导致误判所有文件都是孤儿、跨表共享底层文件（如 `snapshot` 迁移表），以及必须排除 `metadata/` 目录下的 Puffin 统计文件。
 
 ---
 
@@ -1593,7 +1615,7 @@ REST Catalog 的 **Credential Vending（凭证售卖/动态下发）** 完美终
 | 配置项（Property Key） | 默认值 | 生产调优建议与工程影响 |
 | :--- | :--- | :--- |
 | `write.target-file-size-bytes` | `536870912` (512 MiB) | 宽表/批量分析保持 256–512 MiB；高并发点查/小内存引擎可调至 **128–256 MiB** 以提高并行度 |
-| `write.parquet.compression-codec` | `zstd` | 强烈推荐保持 **Zstd**（级别 1–3）：压缩比远超 Snappy，解压速度极快，大幅省 S3 存储与带宽 |
+| `write.parquet.compression-codec` | `zstd` | 强烈推荐保持 **Zstd**（级别 1–3）：压缩比远超 Snappy（传统快速压缩算法），解压速度极快，大幅省 S3 存储与带宽 |
 | `write.parquet.row-group-size-bytes` | `134217728` (128 MiB) | 点查密集型表可适当调小至 **32–64 MiB**，提升 Row Group 剪枝颗粒度，减少无效解码 |
 | `write.parquet.page-size-bytes` / `page-row-limit` | `1 MiB` / `20,000` 行 | 控制 Page Index 精度；高选择性点查可保持默认或略降 `page-row-limit` |
 | `write.parquet.dict-size-bytes` | `2 MiB` | 低基数字符串列受益极大；高基数列会自动回退普通编码 |
@@ -1612,7 +1634,7 @@ REST Catalog 的 **Credential Vending（凭证售卖/动态下发）** 完美终
 | 组件与参数 | 默认值 | 调优建议 |
 | :--- | :--- | :--- |
 | `ArrowReader` Footer 预取 (`DEFAULT_METADATA_SIZE_HINT`) | `512 KiB` | 覆盖 99% 普通表 Footer；若为 500+ 列超宽表且 Footer 达数 MB，可调大至 **1–2 MiB** 避免二次拉取 |
-| `ArrowReader` Range 合并 (`DEFAULT_RANGE_COALESCE_BYTES`) | `1 MiB` | 云对象存储（S3/GCS/OSS）下保持 1 MiB 极佳；本地 NVMe SSD 可缩小至 64–128 KiB 减少无效读取 |
+| `ArrowReader` Range 合并 (`DEFAULT_RANGE_COALESCE_BYTES`) | `1 MiB` | 云对象存储（S3/GCS/OSS）下保持 1 MiB 极佳；本地 NVMe SSD（高速固态硬盘）可缩小至 64–128 KiB 减少无效读取 |
 | `ArrowReader` 单文件并发 (`DEFAULT_RANGE_FETCH_CONCURRENCY`) | `10` | 配合 `data_file_concurrency_limit` 共同控制总并发连接数，避免把机器网卡或文件句柄打满 |
 | `MokaObjectCacheProvider` 缓存容量 | `32 MiB` | 常驻分析服务（如 DataFusion 集群）强烈建议扩容至 **256 MiB – 2 GiB**，命中率接近 100% |
 | OpenDAL `TimeoutLayer` / `RetryLayer` | 单次 IO 超时 `10 s` | 跨区域或高峰期大文件写入可适当放宽超时至 30 s，保留默认带抖动指数退避 |
@@ -1635,7 +1657,7 @@ REST Catalog 的 **Credential Vending（凭证售卖/动态下发）** 完美终
 
 ### 故障 2：查询扫描规划（`plan_files()`）耗时数秒甚至数十秒，还没开始读 Parquet
 
-- **现象**：实际命中的 Parquet 数据文件只有 3 个，但整个查询耗时 15 秒，火焰图显示时间全花在下载和反序列化 Avro Manifest 上。
+- **现象**：实际命中的 Parquet 数据文件只有 3 个，但整个查询耗时 15 秒，火焰图（CPU 热点剖析图）显示时间全花在下载和反序列化 Avro Manifest 上。
 - **根因**：
   1. 长期使用 `FastAppend` 且从未运行 Manifest Rewrite，导致 ManifestList 挂着几千个微型 Manifest；
   2. 表发生过分区演进，但查询条件无法投影到旧 `spec_id`，导致必须打开所有历史 Manifest；
@@ -1694,7 +1716,7 @@ REST Catalog 的 **Credential Vending（凭证售卖/动态下发）** 完美终
 
 ### Q5：AWS S3 已经支持强一致性（Strong Read-After-Write）和条件写（`If-None-Match` / `If-Match`）了，为什么 Iceberg 还需要 Catalog？
 
-这是个极好的深度题！S3 的 `If-None-Match`（创建防覆盖）与 2024 年 11 月新增的 `If-Match`（按 ETag 条件覆写）确实能实现“单表单文件 CAS”，但生产级 Catalog 承担了远超“防覆盖”的四大职责：
+这是个极好的深度题！S3 的 `If-None-Match`（创建防覆盖）与 2024 年 11 月新增的 `If-Match`（按 ETag 对象版本校验标识条件覆写）确实能实现“单表单文件 CAS”，但生产级 Catalog 承担了远超“防覆盖”的四大职责：
 1. **命名空间与表发现**：管理成千上万张表的逻辑层次（`catalog.db.table`）、表重命名与权限目录；
 2. **细粒度安全与 Credential Vending**：按表/按列做 RBAC 鉴权，动态下发短期受限 S3 凭证，而不是把整桶密钥交给客户端；
 3. **跨表原子事务（Multi-Table Transactions）**：在单次原子提交中同时更新表 A 和表 B，纯对象存储单对象条件写无法做到；

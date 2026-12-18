@@ -9,7 +9,7 @@
 1. **谁来保管成千上万张表最新的 `metadata.json` 指针，并仲裁并发提交与访问权限？**
    这就是 **Catalog（元数据目录服务）** 的职责。你可以把它看作整个数据湖的“总登记处与交通警”：它管理 `prod.sales.orders -> s3://.../v42.metadata.json` 的映射，执行原子 CAS 指针切换，并校验谁有权读、谁有权写。
 2. **公有云对象存储五花八门，表格式内核如何用同一套代码通吃所有云？**
-   生产数据可能同时分布在 AWS S3、Google GCS、阿里云 OSS、Azure ADLS、自建 MinIO/HDFS 与本地开发磁盘上。在 `iceberg-rust` 中，这个问题由 **FileIO + Apache OpenDAL** 彻底解决——用一层极薄的异步抽象屏蔽所有底层存储协议、鉴权签名与重试细节。
+   生产数据可能同时分布在 AWS S3、Google GCS、阿里云 OSS、Azure ADLS、自建 MinIO（开源 S3 兼容对象存储）/HDFS 与本地开发磁盘上。在 `iceberg-rust` 中，这个问题由 **FileIO + Apache OpenDAL** 彻底解决——用一层极薄的异步抽象屏蔽所有底层存储协议、鉴权签名与重试细节。
 3. **Iceberg 只管“存数据、管版本、找文件”，谁来执行 SQL 的 `JOIN`、`GROUP BY`、窗口函数和复杂算子？**
    这就是 **计算引擎**（如 **Apache DataFusion**、Spark、Flink、Trino、RisingWave、DuckDB）的职责。表格式库把表解析成经过剪枝和删除合并的 **Apache Arrow `RecordBatch` 异步流**，计算引擎直接零拷贝接手执行向量化计算。
 
@@ -19,20 +19,20 @@
 
 ### 早期 Catalog 碎片化的噩梦
 
-在 Iceberg 发展的早期，Catalog 实现极其分裂：AWS 用户用 Glue、Hadoop 存量集群用 Hive Metastore（Thrift RPC）、小团队用 PostgreSQL JDBC、还有人直接用文件系统目录。这种碎片化在多语言湖仓时代造成了灾难性的互操作壁垒：
+在 Iceberg 发展的早期，Catalog 实现极其分裂：AWS 用户用 Glue、Hadoop 存量集群用 Hive Metastore（Thrift RPC）、小团队用 PostgreSQL JDBC（Java 数据库连接标准接口）、还有人直接用文件系统目录。这种碎片化在多语言湖仓时代造成了灾难性的互操作壁垒：
 
-1. **生态重度依赖 JVM 与厚重驱动**：虽然 Hive Metastore 的 Thrift RPC 协议本身跨语言，但其锁语义、历史 Hive jar 与 SerDe 生态深度绑定 JVM，JDBC 驱动也几乎只能跑在 JVM 上；每多出现一种新语言（Rust、Python、C++），社区就得把 Glue、HMS、JDBC、Nessie 全部从头重写并维护一遍。
-2. **客户端承担过多脏活，服务端零治理空间**：传统 Catalog 只是一个傻瓜 KV 存储（把表名映射到文件路径）。这意味着：
+1. **生态重度依赖 JVM 与厚重驱动**：虽然 Hive Metastore 的 Thrift RPC 协议本身跨语言，但其锁语义、历史 Hive jar（Java 归档包）与 SerDe（Hive 序列化/反序列化器）生态深度绑定 JVM，JDBC 驱动也几乎只能跑在 JVM 上；每多出现一种新语言（Rust、Python、C++），社区就得把 Glue、HMS、JDBC、Nessie（支持 Git 风格多表版本控制的目录服务）全部从头重写并维护一遍。
+2. **客户端承担过多脏活，服务端零治理空间**：传统 Catalog 只是一个傻瓜 KV（键值）存储（把表名映射到文件路径）。这意味着：
    - 客户端必须直接持有整桶 S3 的高权限 AccessKey/SecretKey（安全审计噩梦）；
    - 元数据合并、提交重试、多表原子事务、表指标上报全部散落在不同版本的客户端里，无法在服务端统一管控和升级。
 
 ### REST Catalog 开放规范的破局之道
 
-为了终结这种混乱，Apache Iceberg 社区制定了标准化的 **REST Catalog OpenAPI 规范**：**不管服务端底层用 PostgreSQL、FoundationDB 还是云厂商自研分布式库，对外全部只暴露一套标准的 HTTP/JSON REST API！**
+为了终结这种混乱，Apache Iceberg 社区制定了标准化的 **REST Catalog OpenAPI（标准 REST 接口描述规范）规范**：**不管服务端底层用 PostgreSQL、FoundationDB（分布式强一致事务键值库）还是云厂商自研分布式库，对外全部只暴露一套标准的 HTTP/JSON REST API！**
 
 | 对比维度 | Hive Metastore (HMS) | 云厂商私有 Catalog (Glue 等) | Apache Iceberg REST Catalog |
 | :--- | :--- | :--- | :--- |
-| **通信协议** | Thrift RPC（锁与生态偏重 JVM） | 各家私有 SDK 与 IAM 体系 | **标准 HTTP/JSON + OpenAPI** |
+| **通信协议** | Thrift RPC（锁与生态偏重 JVM） | 各家私有 SDK 与 IAM（身份与访问管理）体系 | **标准 HTTP/JSON + OpenAPI** |
 | **多语言接入成本** | 非 JVM 接入极其痛苦 | 每语言需维护独立云 SDK | **极低**（任何语言写 HTTP 客户端即可） |
 | **安全模型与凭证管理** | 弱（常需下发整桶密钥） | 强绑定单一云 IAM | **Credential Vending**（按表路径下发短期受限 Token） |
 | **服务端高级演进能力** | 几乎无 | 仅限自家云生态 | **服务端扫描规划、多表原子提交、统一审计与指标上报** |
@@ -60,6 +60,8 @@ REST Catalog 的 **Credential Vending（凭证售卖/动态下发）** 完美终
             │  ◄──────── 6. 返回 Parquet 字节流 ─────────────────┤
 ```
 
+> **图注（首次出现术语速览）**：**RBAC** 指基于角色的访问控制（Role-Based Access Control）；**STS** 指云安全令牌服务（Security Token Service），用于按需签发带有效期与路径限制的临时云凭证。
+
 整个过程中，客户端先通过 `GET /v1/config` 获取服务端的 `defaults`/`overrides` 配置与 `prefix`，加载表时在请求头携带 `X-Iceberg-Access-Delegation: vended-credentials`，服务端返回 `TableMetadata` 与带 `prefix` 字段的 `storage-credentials` 数组（长查询超过 15 分钟 STS 有效期时可通过 `GET .../tables/{t}/credentials` 续期）。客户端本地不需要配置任何长期 S3 密钥，拿到的临时凭证精确锁定在单张表的路径前缀内且自动过期，既满足最小权限原则，又免除了手工维护成百上千条 S3 Bucket Policy 的痛苦。
 
 ---
@@ -68,25 +70,25 @@ REST Catalog 的 **Credential Vending（凭证售卖/动态下发）** 完美终
 
 ### 3.1 `Catalog` 与 `CatalogBuilder`：六种实现一视同仁
 
-在 `iceberg-rust` 中，所有目录实现都统一实现了异步的 `Catalog` trait（包含命名空间 CRUD、表生命周期管理、以及核心原子提交入口 `update_table(&self, commit: TableCommit)`），并通过 `CatalogBuilder` 支持统一依赖注入：
+在 `iceberg-rust` 中，所有目录实现都统一实现了异步的 `Catalog` trait（包含命名空间 CRUD 增删改查、表生命周期管理、以及核心原子提交入口 `update_table(&self, commit: TableCommit)`），并通过 `CatalogBuilder` 支持统一依赖注入：
 - `with_storage_factory(Arc<dyn StorageFactory>)`：注入底层存储工厂；
-- `with_kms_client_factory(Arc<dyn KmsClientFactory>)`：为加密表（AES-GCM）注入 KMS 密钥客户端；
+- `with_kms_client_factory(Arc<dyn KmsClientFactory>)`：为加密表（AES-GCM，带认证的高速对称加密算法）注入 KMS 密钥客户端；
 - `with_runtime(Runtime)`：注入自定义 IO / CPU 隔离的 Tokio 运行时。
 
 `iceberg-rust` 内置了 6 种 Catalog 实现，覆盖了从单元测试到多云生产的全部形态：
 
 | Catalog 实现 | 所在 Crate | 原子 CAS 落地机制 | 典型适用场景 |
 | :--- | :--- | :--- | :--- |
-| `MemoryCatalog` | `iceberg` | 进程内 `Mutex` 锁住状态树 + 客户端写 `metadata.json` | 单元测试、本地原型 |
+| `MemoryCatalog` | `iceberg` | 进程内 `Mutex`（互斥锁）锁住状态树 + 客户端写 `metadata.json` | 单元测试、本地原型 |
 | `RestCatalog` / `RestSessionCatalog` | `iceberg-catalog-rest` | `POST` 发送 `requirements + updates`，服务端校验返回 `200` 或 `409 Conflict`（标记 `retryable=true`） | **生产首选标准**（Polaris、Lakekeeper、Unity、Tabular 等） |
 | `GlueCatalog` | `iceberg-catalog-glue` | AWS Glue `VersionId` 乐观条件更新 | AWS 存量 Glue 数据湖 |
-| `HmsCatalog` | `iceberg-catalog-hms` | 读取与 DDL 走 Hive Metastore Thrift（注：`v0.10.1` 中 `update_table` 尚未实现，返回 `FeatureUnsupported`） | 存量 Hadoop/Hive 只读兼容与过渡 |
+| `HmsCatalog` | `iceberg-catalog-hms` | 读取与 DDL（数据定义语言，如建表/改表）走 Hive Metastore Thrift（注：`v0.10.1` 中 `update_table` 尚未实现，返回 `FeatureUnsupported`） | 存量 Hadoop/Hive 只读兼容与过渡 |
 | `SqlCatalog` | `iceberg-catalog-sql` | 关系库事务 + `WHERE metadata_location = ?` 条件更新 | 轻量级自建（SQLite / PostgreSQL） |
 | `S3TablesCatalog` | `iceberg-catalog-s3tables` | AWS S3 Tables `UpdateTableMetadataLocation` API + `version_token` 乐观条件更新 | AWS 全托管表格桶 |
 
 ### 3.2 `FileIO`、`StorageFactory` 与 Apache OpenDAL 的三层解耦
 
-为了避免把 AWS SDK、GCP SDK、Azure SDK 全塞进核心 `iceberg` crate，`iceberg-rust` 把文件访问拆成了三层极简抽象：
+为了避免把 AWS SDK、GCP（谷歌云）SDK、Azure SDK 全塞进核心 `iceberg` crate，`iceberg-rust` 把文件访问拆成了三层极简抽象：
 
 1. **门面层 `FileIO`**：仅持有三个字段——`config: StorageConfig`、`factory: Arc<dyn StorageFactory>` 和 `storage: Arc<OnceLock<Arc<dyn Storage>>>`。
 2. **Trait 抽象层 `Storage` / `StorageFactory`**：定义 `read`、`reader`（支持随机 Range GET）、`write`、`writer`、`delete`、`delete_stream`（流式批量删孤儿文件）等核心原语。核心库仅自带零外部依赖的 `LocalFsStorage` 与 `MemoryStorage`。
@@ -165,11 +167,11 @@ REST Catalog 的 **Credential Vending（凭证售卖/动态下发）** 完美终
 2. **Coordinator 流式扫描规划**：调用 `table.scan().select(["tenant_id", "amount"]).with_filter(pred).build()?.plan_files()`，热节点直接命中 Moka 内存缓存，毫秒级剪枝产出 80 个 `FileScanTask`；
 3. **跨网络分发任务**：Coordinator 将 80 个 `FileScanTask` 连同可序列化的 `FileIO`（含 `StorageConfig`（注意其中携带短期临时 Vended Credentials，须通过加密内网 RPC 传输）和 `typetag` 标记的 `OpenDalStorageFactory`，不含连接池）切分下发给 10 台 Worker（每台 8 个任务）；
 4. **Worker 懒初始化并发读取**：每台 Worker 反序列化出 `FileIO` 后，首次读 S3 时通过 `OnceLock` 懒构建各自的 OpenDAL `Operator`，并发执行 512 KiB Footer 预取、1 MiB Range 合并与 `DeleteFilter` 单飞去重，产出 Arrow `RecordBatch` 流；
-5. **本地局部聚合 + Shuffle 汇总**：各 Worker 在本地完成局部 `SUM(amount)`，仅将极小的聚合中间结果 Shuffle 汇总返回用户——全链路无需 S3 `LIST` 请求，也不需要在集群各节点分发长期云密钥。
+5. **本地局部聚合 + Shuffle 汇总**：各 Worker 在本地完成局部 `SUM(amount)`，仅将极小的聚合中间结果通过 Shuffle（分布式节点间按 Key 重分布数据）汇总返回用户——全链路无需 S3 `LIST` 请求，也不需要在集群各节点分发长期云密钥。
 
 ### 4.3 企业级表加密与元数据缓存失效策略
 
-在金融、医疗与多租户 SaaS 场景中，仅靠云存储服务端加密（SSE-S3）往往不够，合规要求实现 **客户端端到端加密（Iceberg Table Encryption）**。按照 Iceberg 加密规范：
+在金融、医疗与多租户 SaaS（软件即服务）场景中，仅靠云存储服务端加密（SSE-S3）往往不够，合规要求实现 **客户端端到端加密（Iceberg Table Encryption）**。按照 Iceberg 加密规范：
 - 数据文件采用 **Parquet Modular Encryption（模块化列加密）**，Manifest 与 ManifestList 采用 **AES-GCM Stream 格式（AGS1）**；
 - 在表属性中配置 `encryption.key-id`（主密钥 ID）与 `encryption.data-key-length`（默认 16 字节即 AES-128，可选 AES-256），并在 `CatalogBuilder` 中通过 `with_kms_client_factory` 注入企业 KMS 客户端；密钥元数据保存在文件级 `key_metadata` 与 V3 表级 `encryption_keys` 中。`iceberg-rust` v0.10.1 已在 `crates/iceberg/src/encryption/` 实现了核心的 `AesGcmCipher`、AES-GCM 流与 KMS 抽象原语。
 
@@ -179,7 +181,7 @@ REST Catalog 的 **Credential Vending（凭证售卖/动态下发）** 完美终
 
 即使你不写表格式，通读 `iceberg-rust` 的架构也能提炼出 5 条极高价值的 Rust 大型系统设计经验：
 
-1. **用类型系统消灭非法状态（Make Illegal States Unrepresentable）**：用 `Option<SnapshotRowRange>` 打包 V3 的 `first_row_id` 与 `added_rows`，在编译期根除“半填状态”；用 `DeleteFileIndexState` 枚举清晰建模 `Populating / Populated(Box<...>) / Failed(Box<Error>)`，并用 `Box` 装箱大变体控制栈帧体积。
+1. **用类型系统消灭非法状态（Make Illegal States Unrepresentable）**：用 `Option<SnapshotRowRange>` 打包 V3 的 `first_row_id` 与 `added_rows`，在编译期根除“半填状态”；用 `DeleteFileIndexState` 枚举清晰建模 `Populating / Populated(Box<...>) / Failed(Box<Error>)`，并用 `Box`（Rust 堆内存智能指针）装箱大变体控制栈帧体积。
 2. **IO 与 CPU 运行时显式隔离**：`TableScan` 把 S3 网络拉取放进 `rt.io()`，把 Avro/Parquet 解码与表达式裁剪放进 `rt.cpu()`，防止计算密集型协程饿死网络心跳与超时检测。
 3. **`RwLock` + `Notify` + RAII 守卫实现取消安全的 Single-Flight**：`DeleteFilter` 的 `PosDelLoadGuard` 确保并发任务不重复下载同一 Delete 文件，且即便加载协程被外部 Cancel 或 Panic，`Drop` 仍会可靠唤醒全部等待者。
 4. **`StorageFactory` + `typetag` + `OnceLock` 解耦配置与运行时连接池**：让 `FileIO` 既能在进程内高效复用 HTTP 连接池，又能无缝序列化跨网络发往分布式 Worker。

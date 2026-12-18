@@ -16,9 +16,9 @@
 > **所有文件和元数据节点一经写盘永不修改（Immutable）；每次写事务只在后台静默写出新增的数据文件和少量新元数据节点，并复用未变更的历史子树；最后，仅仅通过一次原子的单指针切换（Compare-And-Swap，简称 CAS），让整张表瞬间从旧版本跳变到新版本。**
 
 把 Iceberg 想象成对象存储上的 Git：
-- 你往仓库里提交代码时，Git 绝不会覆盖历史 commit 的 blob 和 tree，而是写出新的 blob/tree，最后原子移动 `refs/heads/main` 指针；
+- 你往仓库里提交代码时，Git 绝不会覆盖历史 commit 的 blob（文件内容对象）和 tree（目录树对象），而是写出新的 blob/tree，最后原子移动 `refs/heads/main` 指针；
 - 正在 `git checkout` 旧提交的人完全不受影响，因为旧提交指向的所有对象纹丝不动；
-- 如果两个同事同时 `git push`，后推的人会被服务器拒绝（Non-Fast-Forward），拉取最新提交重新变基（Rebase）后再推一次即可。
+- 如果两个同事同时 `git push`，后推的人会被服务器拒绝（Non-Fast-Forward，非快进冲突，表示远端已有新提交），拉取最新提交重新变基（Rebase）后再推一次即可。
 
 这就是 Iceberg **乐观并发控制（OCC）+ 不可变元数据树** 的灵魂。
 
@@ -30,9 +30,9 @@
 
 | 层级 | 格式 | 典型大小 | 读写模式 | 为什么选它？ |
 | :--- | :--- | :--- | :--- | :--- |
-| **TableMetadata** | **JSON**（可选 Gzip） | 几 KB – 数 MB | 每次加载表读 1 个文件，人类/跨语言调试频繁 | 极易被任意语言与 HTTP REST Catalog 服务端解析，结构清晰、可读性好 |
+| **TableMetadata** | **JSON**（可选 Gzip 压缩） | 几 KB – 数 MB | 每次加载表读 1 个文件，人类/跨语言调试频繁 | 极易被任意语言与 HTTP REST Catalog 服务端解析，结构清晰、可读性好 |
 | **ManifestList / ManifestFile** | **Avro**（二进制行式） | 几十 KB – 几 MB | 顺序流式全量读取每条文件记录 | 比 JSON 紧凑 5–10 倍、解析速度快一个数量级；相比列式 Parquet，它极适合按行流式读取“路径 + 分区 + 统计”记录，且自带 Schema 支持演进 |
-| **DataFile / DeleteFile** | **Parquet**（二进制列式） | 128 MiB – 512 MiB | 只读查询涉及的少数列（列裁剪）+ 压缩存储 | 列式编码（字典/RLE/Zstd）带来 5–15 倍压缩比，支持 Row Group / Page Index / Bloom Filter 内部裁剪 |
+| **DataFile / DeleteFile** | **Parquet**（二进制列式） | 128 MiB – 512 MiB | 只读查询涉及的少数列（列裁剪）+ 压缩存储 | 列式编码（字典/RLE 游程编码/Zstd 现代压缩算法）带来 5–15 倍压缩比，支持 Row Group（行组）/ Page Index（页级索引）/ Bloom Filter 内部裁剪 |
 
 ---
 
@@ -78,9 +78,9 @@
 
 | 核心字段 | 类型 / 语义 | 工程作用 |
 | :--- | :--- | :--- |
-| `format_version` | `V1` / `V2` / `V3` | 决定启用的协议能力：V1 为基础分析表，V2 引入 `sequence_number` 与 MoR Delete Files，V3 引入 Deletion Vector、Row Lineage 与默认值 |
-| `table_uuid` | `Uuid` | 表的全局唯一身份。防止“表被删后重建同名表”导致旧客户端误写 |
-| `location` | `String` | 表根存储 URI（如 `s3://bucket/warehouse/db/orders`） |
+| `format_version` | `V1` / `V2` / `V3` | 决定启用的协议能力：V1 为基础分析表，V2 引入 `sequence_number` 与 MoR Delete Files，V3 引入 Deletion Vector、Row Lineage（行级血缘，为每行赋予全局唯一稳定 ID）与默认值 |
+| `table_uuid` | `Uuid`（全局唯一标识） | 表的全局唯一身份。防止“表被删后重建同名表”导致旧客户端误写 |
+| `location` | `String` | 表根存储 URI（统一资源定位路径，如 `s3://bucket/warehouse/db/orders`） |
 | `last_sequence_number` | `i64` | 表级序列号高水位（V2+ 每次提交递增；V1 恒为 0）。具体某条 Delete 能否作用于某数据文件，由各自 `ManifestEntry` 上的数据序列号判定 |
 | `last_updated_ms` | `i64` | 元数据最后更新的毫秒时间戳 |
 | `last_column_id` / `last_partition_id` | `i32` / `i32` | 已分配的最大列 ID 与分区字段 ID，新增时严格递增、永不复用 |
@@ -91,7 +91,7 @@
 | `snapshot_log` / `metadata_log` | `Vec<SnapshotLog>` / `Vec<MetadataLog>` | 记录每次快照切换的时间戳，用于 `AS OF TIMESTAMP` 时间旅行和旧元数据垃圾回收 |
 | `refs` | `HashMap<String, SnapshotReference>` | Git 风格的分支（Branch）与标签（Tag）引用表，默认包含 `"main"` |
 | `properties` | `HashMap<String, String>` | 表级配置（如 `commit.retry.*`、`write.parquet.*`、`history.expire.*`） |
-| `statistics` / `partition_statistics` / `encryption_keys` / `next_row_id` | 统计 / 加密 / V3 行血缘 | 指向 Puffin 表统计与分区统计文件、表加密密钥，以及 V3 行级血缘（Row Lineage）自增 ID |
+| `statistics` / `partition_statistics` / `encryption_keys` / `next_row_id` | 统计 / 加密 / V3 行血缘 | 指向 Puffin（Iceberg 专用的二进制统计与索引容器文件）表统计与分区统计文件、表加密密钥，以及 V3 行级血缘（Row Lineage）自增 ID |
 
 ### 3.2 快照节点：`Snapshot`
 
@@ -115,7 +115,7 @@
 - `content: ManifestContentType`：明确区分该 Manifest 追踪的是 **数据文件（`Data = 0`）** 还是 **删除文件（`Deletes = 1`）**；
 - `sequence_number` / `min_sequence_number` / `added_snapshot_id`：该 Manifest 在写出 ManifestList 时分配的提交序列号、其中所有存活文件的最小数据序列号，以及添加它的快照 ID；
 - `added_files_count` / `existing_files_count` / `deleted_files_count`（及对应的行数统计）：当表不存在活跃 Delete 文件时，无需打开 Manifest 即可秒级回答 `COUNT(*)` 类元数据汇总；
-- `partitions: Option<Vec<FieldSummary>>`：**第一级裁剪的核武器**！记录该 Manifest 中所有文件的分区字段下界（`lower_bound`）、上界（`upper_bound`）、是否含 `null` 与 `NaN`。扫描时如果分区范围不相交，连这个 Manifest 文件本身都不用下载；
+- `partitions: Option<Vec<FieldSummary>>`：**第一级裁剪的核武器**！记录该 Manifest 中所有文件的分区字段下界（`lower_bound`）、上界（`upper_bound`）、是否含 `null` 与 `NaN`（浮点数“非数字”特殊值）。扫描时如果分区范围不相交，连这个 Manifest 文件本身都不用下载；
 - `key_metadata` / `first_row_id`：分别用于加密 Manifest 密钥元数据与 V3 行级血缘。
 
 ### 3.4 文件清单条目：`ManifestEntry` 与 `DataFile`（存储在 ManifestFile 中）
@@ -216,7 +216,7 @@
 - **不需要重算也不需要重新上传 Parquet 数据文件**；
 - **甚至连新写的 Manifest File `M_B` 都不需要重写**！因为 `FastAppendAction` 的重试状态 `State` 缓存了已写出的 `M_B`（且里面条目的 `snapshot_id` 与 `sequence_number` 留空以等待继承），重试时只需要读取 `S2` 的 ManifestList，把 `M_B` 追加进去生成一个几十 KB 的新 ManifestList `L_B'`，把断言更新为 `main == S2`，再次发起 CAS 即可毫秒级成功！
 
-`iceberg-rust` 使用 `backon` 实现带随机抖动（Jitter）的指数退避重试，参数直接由表属性控制：
+`iceberg-rust` 使用 `backon`（Rust 异步重试与退避库）实现带随机抖动（Jitter）的指数退避重试，参数直接由表属性控制：
 
 | 表属性名 | 默认值 | 含义与作用 |
 | :--- | :--- | :--- |
@@ -229,8 +229,8 @@
 > 如果一个事务串联了两次 `fast_append()`，两次动作都会生成对 `main` 分支的 `RefSnapshotIdMatch` 断言。Catalog 校验的是提交前表的**初始基线状态**，因此 `Transaction::merge_requirements` 对同一目标（如同一个 `main` 分支）只保留**第一条**基线断言（`main == S1`），避免第二个动作基于事务本地中间态生成的断言导致必败冲突。
 >
 > **关键细节 2：超越简单追加的冲突校验与“未知提交状态”**
-> - **Append vs Overwrite/Delete 冲突校验**：纯 `FastAppend` 彼此无写写冲突，遇 `409` 可安全基于最新快照重试；但 `Overwrite` / `Delete` / `Merge` 必须按表的隔离级别（默认 `serializable`，或 `snapshot`）重校验期间并发快照是否改动了重叠数据，以防写偏斜（Write Skew）。
-> - **提交超时 / 5xx（CommitStateUnknown）**：若提交请求因网络超时或服务端 `500/502/504` 返回未知状态，客户端 **严禁删除刚写的 Parquet 文件，也不可盲目重试**（服务端可能已提交成功），而应重新 `load_table` 确认目标快照是否已落盘；真正失败废弃的中间 `L_B` 等文件由后台孤儿文件清理任务回收。
+> - **Append vs Overwrite/Delete 冲突校验**：纯 `FastAppend` 彼此无写写冲突，遇 `409` 可安全基于最新快照重试；但 `Overwrite` / `Delete` / `Merge` 必须按表的隔离级别（默认 `serializable` 可串行化隔离，或 `snapshot` 快照隔离）重校验期间并发快照是否改动了重叠数据，以防写偏斜（Write Skew）。
+> - **提交超时 / 5xx（HTTP 服务端错误，如 `CommitStateUnknown`）**：若提交请求因网络超时或服务端 `500/502/504` 返回未知状态，客户端 **严禁删除刚写的 Parquet 文件，也不可盲目重试**（服务端可能已提交成功），而应重新 `load_table` 确认目标快照是否已落盘；真正失败废弃的中间 `L_B` 等文件由后台孤儿文件清理任务回收。
 
 ---
 
@@ -250,7 +250,7 @@
 - **Branch（分支）与 WAP（Write-Audit-Publish）模式**：
   1. **Write**：离线 ETL 任务不直接往 `main` 分支写，而是拉出一个临时分支 `audit_20260601` 写入今日数据（注：`iceberg-rust` v0.10.1 的 `fast_append` 目前默认写入 `main` 分支，多分支 WAP 写入需配合 Spark/Flink 等支持分支提交的引擎）；
   2. **Audit**：数据质量引擎在 `audit_20260601` 上运行完整性校验（行数波动、主键唯一性、空值率检查），此时线上 BI 报表读 `main` 完全不受影响；
-  3. **Publish**：校验通过后，若 `main` 仍是 `audit_20260601` 的祖先，可原子 Fast-Forward 合并到主分支（否则需 Cherry-pick 或重校验）；若校验失败，直接丢弃分支即可，脏数据永远不会流入生产！每个分支/标签均可独立配置 `max-ref-age-ms`、`min-snapshots-to-keep` 与 `max-snapshot-age-ms` 保留策略。
+  3. **Publish**：校验通过后，若 `main` 仍是 `audit_20260601` 的祖先，可原子 Fast-Forward（快进合并，直接前移主分支指针）到主分支（否则需 Cherry-pick 遴选单个快照变更或重校验）；若校验失败，直接丢弃分支即可，脏数据永远不会流入生产！每个分支/标签均可独立配置 `max-ref-age-ms`、`min-snapshots-to-keep` 与 `max-snapshot-age-ms` 保留策略。
 
 ### 5.3 读不阻塞写、写不阻塞读的快照隔离
 

@@ -53,7 +53,7 @@ Apache Iceberg 用两项极其优雅的设计，彻底驯服了这两头怪兽�
 | **用户是否需手写分区列过滤** | 必须手写，漏写即全表扫描 | 早期需手写；现推 **Liquid Clustering** 替代静态分区 | **完全不需要**（隐藏分区自动投影谓词） |
 | **中途修改分区策略（月改天）** | 建新表 + 全量历史 ETL 重写 | 传统分区需重写；Liquid Clustering 支持增量切换 | **纯元数据原地演进，0 字节历史重写** |
 | **重命名列 / 删后重建同名列** | 极易错位或复活僵尸数据 | 需显式开启 Column Mapping（`name` 或 `id` 模式） | **从第一天起强制全局唯一 Field ID** |
-| **嵌套 Struct/List/Map 演进** | 极其脆弱 | 开启 Column Mapping 后支持 | **所有嵌套子字段均分配独立 Field ID** |
+| **嵌套 Struct（结构体）/List（列表）/Map（映射）演进** | 极其脆弱 | 开启 Column Mapping 后支持 | **所有嵌套子字段均分配独立 Field ID** |
 | **S3 前缀打散防热点** | 不支持（路径强绑定分区值） | 支持随机前缀 | **支持 `write.object-storage.enabled` 哈希前缀** |
 
 ---
@@ -79,8 +79,8 @@ Iceberg 解决分区难题的思路非常干脆：**不要让用户自己维护�
 | :--- | :--- | :--- | :--- |
 | `Identity` | 原值透传（不做变换） | 低基数维度列（`country`、`region`、`tenant_id`） | `=`, `!=`, `<`, `<=`, `>`, `>=`, `IN` |
 | `Year` / `Month` / `Day` / `Hour` | 将 `date` / `timestamp` 截断为距离 `1970-01-01`（Epoch）的年/月/日/小时整数序数 | 时序日志、订单流水、埋点事件（最常用） | **保序单调**：支持全部范围比较与等值比较 |
-| `Bucket(N)` | 对源值计算 **32-bit Murmur3** 哈希，掩码去符号位后取模 `N`：`(murmur3_32(v) & 0x7FFFFFFF) % N` | 高基数列（`user_id`、`order_id`）均匀打散分桶 | **仅支持 `=` 和 `IN`**（哈希不保序，范围查询无法裁剪） |
-| `Truncate(W)` | 字符串截断到前 `W` 个 UTF-8 码点；整数按宽度 `W` 向下对齐 `v - ((v % W) + W) % W` | 前缀路由（如邮编前缀、URL 前缀、固定步长数值区间） | **保序单调**：支持范围比较与 `STARTS WITH` |
+| `Bucket(N)` | 对源值计算 **32-bit Murmur3（高速非加密哈希算法）** 哈希，掩码去符号位后取模 `N`：`(murmur3_32(v) & 0x7FFFFFFF) % N` | 高基数列（`user_id`、`order_id`）均匀打散分桶 | **仅支持 `=` 和 `IN`**（哈希不保序，范围查询无法裁剪） |
+| `Truncate(W)` | 字符串截断到前 `W` 个 UTF-8 码点（Unicode 字符单元）；整数按宽度 `W` 向下对齐 `v - ((v % W) + W) % W` | 前缀路由（如邮编前缀、URL 前缀、固定步长数值区间） | **保序单调**：支持范围比较与 `STARTS WITH` |
 | `Void` | 恒返回 `NULL` | V1 表中逻辑“删除”旧分区字段的占位符（V2 可直接从新 Spec 移除） | 不可裁剪 |
 
 ### 3.3 隐藏分区的灵魂：自动谓词投影（Predicate Projection）
@@ -208,7 +208,7 @@ Iceberg 解决分区难题的思路非常干脆：**不要让用户自己维护�
 - `name_to_id: HashMap<String, i32>`：大小写敏感的列名到 `field_id` 映射；
 - `lowercase_name_to_id: HashMap<String, Option<i32>>`：大小写不敏感查找（注意值类型是 `Option<i32>`——如果表里同时存在 `Amount` 和 `amount`，转小写冲突时会标记为 `None`，在 SQL 不区分大小写绑定时立刻报歧义错误，而不是静默猜错！）；
 - `id_to_name: HashMap<i32, String>`：反查当前逻辑列名；
-- `field_id_to_accessor: HashMap<i32, Arc<StructAccessor>>`：按 `field_id` O(1) 访问嵌套结构体成员；
+- `field_id_to_accessor: HashMap<i32, Arc<StructAccessor>>`：按 `field_id` O(1) 访问嵌套结构体成员（`Arc` 为 Rust 原子引用计数共享指针）；
 - `identifier_field_ids: HashSet<i32>`：表的主键/标识列 ID 集合（常用于 Equality Delete 与 Upsert）。
 
 ### 5.3 安全演进 vs 危险演进全矩阵
@@ -221,7 +221,7 @@ Iceberg 解决分区难题的思路非常干脆：**不要让用户自己维护�
 | **删除列（Drop）** | 允许 | 从新 Schema 移除 `field_id`；历史 Parquet 文件无需触碰，扫描投影直接跳过 |
 | **重命名列（Rename）** | 允许 | 新版 `Schema` 中同一 `field_id` 对应的 `NestedField.name` 改变，派生索引随之重建，纯元数据变更生效 |
 | **调整列顺序（Reorder）** | 允许 | 只改变 `StructType` 字段排列顺序，ID 映射不变 |
-| **类型拓宽（Promote）** | 允许 | 仅限无损拓宽：`int -> long`、`float -> double`、`decimal(P, S) -> decimal(P', S)`（`P' > P` 且小数位 `S` 不变），以及 V3 新增的 `date -> timestamp / timestamp_ns`；读取端解码 Arrow 时自动做安全类型提升 |
+| **类型拓宽（Promote）** | 允许 | 仅限无损拓宽：`int -> long`、`float -> double`、`decimal(P, S) -> decimal(P', S)`（`P' > P` 且小数位 `S` 不变），以及 V3 新增的 `date -> timestamp / timestamp_ns`（纳秒时间戳）；读取端解码 Arrow 时自动做安全类型提升 |
 | **可选性放宽** | 允许 | `required -> optional`（非空改可空）安全允许 |
 | **类型缩窄或跨族转换** | **禁止** | 如 `long -> int`、`double -> float`、`string -> int` 会破坏历史数据语义，必须显式新建列并回刷数据 |
 | **可空改非空** | **禁止** | `optional -> required` 可能因历史文件含 `NULL` 导致读取崩溃 |

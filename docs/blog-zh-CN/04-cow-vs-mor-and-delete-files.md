@@ -6,8 +6,8 @@
 
 在纯日志追加（`INSERT`）的场景下，这再完美不过。但只要进入真实业务系统，你立刻就会撞上行级 `UPDATE` 和 `DELETE` 的刚需：
 
-- **合规删除（GDPR / CCPA）**：法规要求在 30 天内彻底抹除某位用户过去三年的全部行为与交易记录；
-- **实时 CDC 同步（Change Data Capture）**：上游 MySQL / PostgreSQL 订单表每秒产生数百条状态变更（“待支付 -> 已支付 -> 已退款”），需要通过 Debezium + Flink 实时同步进湖仓；
+- **合规删除（GDPR / CCPA 等欧美数据隐私法规）**：法规要求在 30 天内彻底抹除某位用户过去三年的全部行为与交易记录；
+- **实时 CDC 同步（Change Data Capture）**：上游 MySQL / PostgreSQL 订单表每秒产生数百条状态变更（“待支付 -> 已支付 -> 已退款”），需要通过 Debezium（开源数据库变更捕获组件）+ Flink 实时同步进湖仓；
 - **数据修正（Backfill / Correction）**：发现昨天写入的 50 条结算记录金额有误，需要原地订正。
 
 既然 S3 上一个 512 MiB 的 Parquet 文件不能原地抹掉其中的第 10,523 行，表格式该如何实现行级更新与删除？整个数据库与湖仓界沉淀出了两条截然相反的技术路线：
@@ -40,7 +40,7 @@
 | :--- | :--- | :--- | :--- |
 | **CoW / MoR 切换粒度** | **表级/操作级自由混用**（同一张表可写时走 MoR，后台走 CoW） | CoW 为主，开启 Deletion Vectors 即具备 MoR 能力 | **建表时二选一**（CoW 表或 MoR 表，后期切换表类型成本高） |
 | **MoR 物理删除格式** | **V2 Position Delete + Equality Delete + V3 Deletion Vector** | **Deletion Vector**（基于 Roaring Bitmap 位图） | Avro/Parquet 日志块（Log Files） |
-| **无索引流式直接删除** | **原生支持**（Equality Delete 无需先反查旧行号） | 写 DV 前通常需先定位目标文件路径与行号 | 依赖内置索引（Bloom / HBase / Bucket / Record Index）定位记录 |
+| **无索引流式直接删除** | **原生支持**（Equality Delete 无需先反查旧行号） | 写 DV 前通常需先定位目标文件路径与行号 | 依赖内置索引（Bloom / HBase 分布式键值库 / Bucket / Record Index）定位记录 |
 | **读时合并生态复杂度** | 读取器需支持 3 种删除形态与 Sequence Number 规则 | 读取器只需支持 Roaring Bitmap DV，实现相对简洁 | 读取器需合并 Parquet 基文件 + Avro 增量日志 |
 
 Apache Iceberg 的独到之处在于 **极致的灵活性**：你不需要在建表第一天就赌死自己是 CoW 表还是 MoR 表——同一个表可以白天由 Flink 以 MoR 模式秒级接入 CDC 变更，夜里由后台 Compaction 任务按 CoW 模式重写成干净的大 Parquet 文件；甚至可以配置 `DELETE` 走 MoR、`UPDATE` 走 CoW，按操作类型精细权衡。
@@ -67,6 +67,8 @@ Apache Iceberg 的独到之处在于 **极致的灵活性**：你不需要在建
     读法：直接加载为 DeleteVector，彻底取代零散的 Position Delete!
 ```
 
+> **图注（首次出现术语速览）**：**`RoaringTreemap`** 是 64 位压缩位图数据结构，能用极小内存存储海量被删行号，并直接转换为 Parquet `RowSelection` 在解码阶段跳过被删行（详见第 3.4 节）。
+
 ### 3.1 Position Deletes（位置删除，V2）
 
 - **结构**：包含两个保留 `field_id` 的固定语义列——`file_path`（`id = 2147483546`，被删行所在数据文件的完整路径）和 `pos`（`id = 2147483545`，从 0 开始的 64 位行号），外加可选的被删旧行 `row` 列；规范要求文件内按 `(file_path, pos)` 严格升序排列。
@@ -76,7 +78,7 @@ Apache Iceberg 的独到之处在于 **极致的灵活性**：你不需要在建
 ### 3.2 Equality Deletes（等值删除，V2）
 
 - **结构**：只存储业务主键列（在 `DataFile.equality_ids` 中记录参与匹配的 `field_id` 列表，例如 `[1]` 代表 `order_id`），每一行代表一个待删除的键值（注意规范中 Equality Delete 的 `NULL` 匹配 `NULL`）。
-- **优点**：**流式 CDC 写入的神器**！当 Flink 从 Kafka 收到一条 Debezium `DELETE { order_id: 10086 }` 消息时，**完全不需要去 S3 反查旧文件**，直接把 `10086` 刷进一个几 KB 的 Equality Delete 文件即可，写入端状态内存占用极低。
+- **优点**：**流式 CDC 写入的神器**！当 Flink 从 Kafka（分布式消息队列）收到一条 Debezium `DELETE { order_id: 10086 }` 消息时，**完全不需要去 S3 反查旧文件**，直接把 `10086` 刷进一个几 KB 的 Equality Delete 文件即可，写入端状态内存占用极低。
 - **缺点**：**读取代价最高**。
   1. **强制投影主键列**：哪怕用户的 SQL 是 `SELECT SUM(amount) FROM orders`（根本没选 `order_id`），读取器也**被迫把 `order_id` 列从 Parquet 里完整读出来**，才能和 Equality Delete 做等值比对；
   2. **逐行过滤与内存压力**：读取器必须加载所有适用于该数据文件的 Equality Delete，将其编译成过滤谓词或哈希表，对每一个 Arrow `RecordBatch` 做行级过滤。如果长期不 Compaction，堆积了数百万条 Equality Delete，查询时极易 OOM。
@@ -86,7 +88,7 @@ Apache Iceberg 的独到之处在于 **极致的灵活性**：你不需要在建
 V2 的 Position Delete 在高频小更新下仍有一个痛点：如果一个 512 MiB 的热点 Parquet 文件在一天内被零星删除了 50 次，就会挂着 50 个散落的微型 Position Delete 文件，读它之前要发 50 次小 IO。
 
 **Iceberg V3 引入了 Deletion Vector（DV）**（类似 Delta Lake 的 DV）：
-- 物理上以带 CRC 校验的便携 64 位 **Roaring Bitmap** 二进制块（Blob 类型 `deletion-vector-v1`）存放在 **Puffin** 文件中（多个数据文件的 DV 可以打包进同一个 Puffin 文件，靠 `content_offset` 和 `content_size_in_bytes` 精确定位）；
+- 物理上以带 CRC（循环冗余校验）的便携 64 位 **Roaring Bitmap** 二进制块（Blob 类型 `deletion-vector-v1`）存放在 **Puffin** 文件中（多个数据文件的 DV 可以打包进同一个 Puffin 文件，靠 `content_offset` 和 `content_size_in_bytes` 精确定位）；
 - 规范强制两条黄金不变量：**在任意单个快照下，每个数据文件最多只允许关联 1 个 Deletion Vector**，且 **V3 表禁止再新增 V2 Position Delete 文件**！新产生删除时，写入器把旧 DV 与新删行号做一次微秒级位图并集（Bitwise OR），生成唯一的新 DV 替换旧 DV，彻底消灭位置删除小文件碎片。
 
 ### 3.4 `RoaringTreemap` 如何把位置删除变成零拷贝 `RowSelection`？
@@ -171,7 +173,7 @@ V2 的 Position Delete 在高频小更新下仍有一个痛点：如果一个 51
 
 生产环境中有一个极其隐蔽的性能杀手：**同一个分区级 Position Delete 或 Equality Delete 文件，往往同时被 50 个数据文件引用**。当 `ArrowReader` 以 16 路并发读取这 50 个 `FileScanTask` 时，如果不做协调，16 个异步协程会在同一毫秒冲向 S3 发起 16 次完全重复的下载与解码（惊群效应，Thundering Herd）！
 
-`iceberg-rust` 在 `DeleteFilter` 中实现了一个极为经典的异步 **Single-Flight（单飞去重）+ RAII 防死锁状态机**：
+`iceberg-rust` 在 `DeleteFilter` 中实现了一个极为经典的异步 **Single-Flight（单飞去重）+ RAII（资源获取即初始化，对象离开作用域自动清理）防死锁状态机**：
 
 ```text
   16 个并发 Task 同时需要加载 delete_01.parquet
@@ -194,6 +196,10 @@ V2 的 Position Delete 在高频小更新下仍有一个痛点：如果一个 51
   [Cancel Safety]: 若首个 Task 中途取消或 Panic，
   PosDelLoadGuard 的 Drop 会自动清理 Loading 并唤醒等待者，绝不死锁!
 ```
+
+> **图注（首次出现术语速览）**：
+> - **`RwLock`**：读写锁，允许多个读并发，写时独占。
+> - **`OwnedNotified` / `Cancel Safety` / `Panic` / `Drop`**：分别是 Tokio 异步事件通知句柄、异步任务中途取消时的安全保障、Rust 运行时异常崩溃以及对象离开作用域时自动触发的析构清理函数。
 
 ### 5.3 CoW 重写引擎：`cow_rewrite`
 

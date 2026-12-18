@@ -113,7 +113,7 @@
 | `col STARTS WITH 'abc'` | 字符串 `upper_bound < 'abc'` 或截断前缀不重叠 | 字符串前缀截断边界需严格向上取整比较 |
 
 > **两个极易忽略的统计细节**：
-> 1. **浮点 `NaN` 陷阱**：在 IEEE 754 中 `NaN` 不参与常规大小比较。如果一个 Parquet 文件的浮点列里混进了 `NaN`，Writer 不能把它算进 `lower_bounds`/`upper_bounds`；因此当 `nan_value_counts > 0` 时，某些涉及浮点比较的规则必须格外小心，绝不能误判。
+> 1. **浮点 `NaN` 陷阱**：在 IEEE 754（国际浮点数标准）中 `NaN` 不参与常规大小比较。如果一个 Parquet 文件的浮点列里混进了 `NaN`，Writer 不能把它算进 `lower_bounds`/`upper_bounds`；因此当 `nan_value_counts > 0` 时，某些涉及浮点比较的规则必须格外小心，绝不能误判。
 > 2. **字符串上下界截断（Metrics Truncation）**：如果某列存的是 10 KB 的长 JSON 文本，直接把完整字符串塞进 Manifest 的 `lower_bound`/`upper_bound` 会让 Manifest 体积暴涨百倍。因此 Iceberg 默认只对前 100 列采集统计，且对字符串上下界按 **16 字节** 做前缀截断（`upper_bound` 截断后会把最后一个字符加 1，保证依然是严格上界，绝不漏数据）。
 
 ### 3.3 第 3 级裁剪：`ArrowReader` 的 Parquet IO 极致优化
@@ -122,9 +122,9 @@
 
 1. **零 `HEAD` 请求 + 单次 512 KiB 后缀预取**
    传统读 Parquet 要发 3 次 S3 请求：先 `HEAD` 问文件多大 -> 再 `GET` 末尾 8 字节拿 Footer 长度 -> 再 `GET` 完整 Footer。
-   而 `FileScanTask` 早已从 Manifest 拿到了精确的 `file_size_in_bytes`，配合 `DEFAULT_METADATA_SIZE_HINT = 512 KiB`，直接**一步到位发起一次尾部 512 KiB Range GET**，绝大多数 Parquet 文件的 Footer 和 Page Index 在一次 RTT 内全部到手！
+   而 `FileScanTask` 早已从 Manifest 拿到了精确的 `file_size_in_bytes`，配合 `DEFAULT_METADATA_SIZE_HINT = 512 KiB`，直接**一步到位发起一次尾部 512 KiB Range GET（HTTP 字节区间读取请求）**，绝大多数 Parquet 文件的 Footer 和 Page Index 在一次 RTT（网络往返时延）内全部到手！
 2. **Row Group + Page Index + Bloom Filter 三重内部过滤**
-   `ArrowReaderOptions` 默认支持开启 `row_group_filtering_enabled`、`row_selection_enabled`（基于 Parquet Offset/Column Index 跳页）与 `bloom_filter_enabled`。即使一个 512 MiB 文件里有 4 个 Row Group，如果只有第 3 个 Row Group 的第 5 个 Page 可能命中 `order_id = 987654321`，引擎就只下载那几百 KB 的压缩页！
+   `ArrowReaderOptions` 默认支持开启 `row_group_filtering_enabled`、`row_selection_enabled`（基于 Parquet Offset/Column Index 页偏移与页级统计索引跳页）与 `bloom_filter_enabled`。即使一个 512 MiB 文件里有 4 个 Row Group，如果只有第 3 个 Row Group 的第 5 个 Page 可能命中 `order_id = 987654321`，引擎就只下载那几百 KB 的压缩页！
 3. **Range Coalescing（区间合并）与并发拉取**
    假设查询选了 5 个列，它们在物理文件里相隔不远。如果发起 5 次小 Range GET，网络 RTT 叠加很浪费。`iceberg-rust` 对齐了 DataFusion 的经验参数：
    - **`DEFAULT_RANGE_COALESCE_BYTES = 1 MiB`**：只要相邻两个目标列块的间隙小于 1 MiB，直接合并成 1 次连续 Range GET，显著削减 S3 请求次数与尾延迟；
@@ -171,14 +171,18 @@
                      ArrowRecordBatchStream (边规划、边读盘、边计算!)
 ```
 
+> **图注（首次出现术语速览）**：
+> - **`mpsc`（Multi-Producer, Single-Consumer）**：多生产者单消费者异步通道，设定容量上限（有界）后可自动实现背压限流。
+> - **`try_buffer_unordered` / `try_flatten_unordered`**：Rust 异步流并发组合算子，支持并发拉取多个分片并在任一分片完成时立刻向下游输出。
+
 这套流水线蕴含了四个极为精湛的工程设计：
 
 1. **IO 线程池与 CPU 线程池显式隔离（`rt.io()` vs `rt.cpu()`）**
-   网络下载 Avro Manifest 放在 `rt.io()`，而耗 CPU 的 Avro 反序列化与 `InclusiveMetricsEvaluator` 表达式求值放在 `rt.cpu()`。这防止了密集的 CPU 解析计算长时间霸占 Tokio IO Worker 线程，导致其他 S3 网络回包超时。
+   网络下载 Avro Manifest 放在 `rt.io()`，而耗 CPU 的 Avro 反序列化与 `InclusiveMetricsEvaluator` 表达式求值放在 `rt.cpu()`。这防止了密集的 CPU 解析计算长时间霸占 Tokio（Rust 主流异步运行时）IO Worker 线程，导致其他 S3 网络回包超时。
 2. **有界通道提供天然背压（Backpressure）**
    数据流、删除流与最终任务流之间全部通过有界 `futures::channel::mpsc::channel` 连接。如果下游计算引擎（如 DataFusion）消费较慢，通道满后会自动反压暂停上游继续疯狂下载 Manifest，将常驻内存稳稳钉死在低水位。
 3. **自包含、可跨网络序列化的 `FileScanTask`**
-   每个 `FileScanTask` 都打包了读取该分片所需的全部扫描元数据：`file_path`、`file_size_in_bytes`、`schema`、`project_field_ids`、`predicate`、`deletes`、`partition`、`name_mapping` 与 `sort_order`。单机引擎可以直接喂给 `ArrowReader` 多线程消费；分布式引擎（如 Ballista / 分布式 DataFusion）只需把 `FileScanTask` 连同可序列化的 `FileIO`（携带存储配置与临时凭证）分发给 Worker 节点即可并行执行，Worker 不再需要访问 Catalog！
+   每个 `FileScanTask` 都打包了读取该分片所需的全部扫描元数据：`file_path`、`file_size_in_bytes`、`schema`、`project_field_ids`、`predicate`、`deletes`、`partition`、`name_mapping` 与 `sort_order`。单机引擎可以直接喂给 `ArrowReader` 多线程消费；分布式引擎（如 Ballista 分布式 DataFusion 引擎）只需把 `FileScanTask` 连同可序列化的 `FileIO`（携带存储配置与临时凭证）分发给 Worker 节点即可并行执行，Worker 不再需要访问 Catalog！
 4. **不可变元数据天然适配零失效缓存（`MokaObjectCacheProvider`）**
    由于 ManifestList 和 ManifestFile 一经写入就 **永不修改**，以文件路径作为缓存 Key 根本不存在“缓存脏数据”或“缓存失效通知”问题！`iceberg-rust` 在 `crates/integrations/cache-moka`（包名 `iceberg-cache-moka`）中内置了默认 **32 MiB** 的并发内存缓存，常驻查询服务在连续执行多条分析 SQL 时，连 Manifest Avro 文件都不用再从 S3 下载，扫描规划直接缩短到 **几毫秒**。
 
@@ -204,7 +208,7 @@
    - **现象**：表有 1,000 个文件，但写入时 `user_id` 完全随机。结果每个文件的 `min(user_id) ≈ 1`、`max(user_id) ≈ 100,000,000`。当你查询 `user_id = 42` 时，42 落在了所有 1,000 个文件的区间里，`InclusiveMetricsEvaluator` 只能全部放行！
    - **解法**：在写入或后台定期 Compaction 时，按高频过滤列配置 **SortOrder**（例如先按 `tenant_id`、再按 `event_time` 排序）；如果同时有 2–3 个高频过滤维度，则使用 **Z-Order / Hilbert 空间填充曲线** 聚类，把每个文件的 Min/Max 区间压缩到极窄且互不重叠。
 2. **陷阱二：高基数无序字符串（如随机 UUIDv4）点查**
-   - **现象**：UUIDv4 本身完全随机，Min/Max 几乎必然覆盖全空间（而按时间有序的 UUIDv7 或单调自增 ID 则对 Min/Max 剪枝极其友好）。
+   - **现象**：UUIDv4（完全随机生成的全局唯一标识）本身毫无顺序，Min/Max 几乎必然覆盖全空间（而按时间戳前缀有序的 UUIDv7 或单调自增 ID 则对 Min/Max 剪枝极其友好）。
    - **解法**：为高基数点查列在写 Parquet 时按列开启 **Bloom Filter**（`write.parquet.bloom-filter-enabled.column.<col>=true`，默认关闭），并在读取端保持 `ArrowReaderOptions::bloom_filter_enabled = true`，利用第 3 级布隆过滤器在 Row Group 层面拦截掉绝大部分无关数据块。
 3. **陷阱三：海量小文件压垮扫描规划阶段**
    - **现象**：流式作业每 5 秒写一个 100 KB 的 Parquet 文件，一个月产生 50 万个小文件、挂在 5,000 个小 Manifest 上。哪怕剪枝率高达 99%，光解析 5,000 个 Manifest 和并发打开剩余的 5,000 个小文件，规划与 RTT 开销依然极其惨烈。
