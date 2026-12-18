@@ -1,84 +1,151 @@
-# 00 为什么需要 Apache Iceberg 与 iceberg-rust：Hive 目录表的五大噩梦与 Lakehouse 三国杀
+# 00 为什么需要 Apache Iceberg 与 iceberg-rust：从对象存储物理限制到 Lakehouse 三国杀
 
 ## 一、前置背景知识（零门槛）
 
-如果你平时主要写 Web 后端，对数据库的理解大概停留在 MySQL 或 PostgreSQL。在离线分析与大数据领域，过去二十年经历了三个阶段，用生活中的“档案管理”就能一眼看懂：
+如果你平时主要写 Web 后端或分布式微服务，对存储系统的直觉大概率来自两类基础设施：一类是 MySQL、PostgreSQL 这样的关系型数据库（给你完整的 ACID 事务、二级索引和毫秒级点查）；另一类是 AWS S3、Google Cloud Storage（GCS）或阿里云 OSS 这样的对象存储（便宜到几乎可以无限存日志和图片）。
 
-1. **数据仓库**（Data Warehouse，如 Snowflake、Redshift、BigQuery）
-   像一座 **五星级精装档案馆**。你把结构化数据按严格表格格式交进去，它提供完整的 SQL、ACID 事务、权限管控和极速分析。缺点是存储和计算强绑定、价格昂贵，而且数据锁死在厂商私有格式里，想用外部 AI 框架直接读几乎不可能。
-2. **数据湖**（Data Lake，如直接往 S3/HDFS 扔 Parquet/JSON 文件）
-   像一个 **超便宜的毛坯大仓库**。对象存储（如 AWS S3）每 TB 只要几十块钱，什么文件都能往里塞，Spark、Python、DuckDB 谁都能直接读。但它没有“表”的概念，也没有事务和锁，久而久之就变成了没人敢动的 **数据沼泽**（Data Swamp）。
-3. **湖仓一体**（Lakehouse，以 Apache Iceberg 为代表）
-   核心思路非常朴素：**数据依然以开放格式（如 Parquet）廉价地存在 S3 里，但在 S3 和计算引擎之间，加上一层“开放表格式”元数据规范**。这样一来，毛坯大仓库瞬间拥有了五星级档案馆的 ACID 事务、版本回滚、Schema 演进和极速查询能力，同时还不被任何一家云厂商绑定。
+但在离线分析、实时数仓和 AI 数据工程领域，数据规模动辄几十 TB 甚至几十 PB。过去二十年，分析型数据架构经历了三次大的代际演进。用“管理档案”作类比，三代架构的取舍一目了然：
+
+1. **数据仓库（Data Warehouse，如 Snowflake、BigQuery、Redshift）**
+   像一座 **五星级精装托管档案馆**。你把结构化数据通过 SQL 交进去，它自动帮你做列式压缩、分区排序、ACID 事务、权限审计和极速查询。代价有两个：第一，**贵**（计算与存储通常强绑定或溢价高）；第二，**厂商锁定（Vendor Lock-in）**——数据锁死在私有存储格式里，外部的 Spark、Flink、PyTorch 或自研 Rust 服务想直接读底层文件，要么读不了，要么必须付昂贵的导出流量费。
+2. **数据湖（Data Lake，如直接把 Parquet / JSON / CSV 扔进 S3 或 HDFS）**
+   像一个 **极其便宜的毛坯大仓库**。对象存储（如 S3 Standard）每 TB 每月只要约 23 美元，开放列式格式 Parquet 谁都能读，Spark、DuckDB、Python Pandas、PyTorch 都能直接接管。但它致命的缺陷是没有“表”的逻辑抽象，没有事务隔离、没有锁、没有版本回滚，写着写着就变成了没人敢删、也没人敢信的 **数据沼泽（Data Swamp）**。
+3. **湖仓一体（Lakehouse，以 Apache Iceberg 为代表）**
+   核心思想极其克制：**数据依然以开放的 Parquet 文件廉价地存在 S3 里，但在“裸文件”与“计算引擎”之间，加一层严格规范、引擎无关的开放表格式（Open Table Format）元数据层**。这层轻量元数据把一堆散落的不可变文件，瞬间升级成一张支持 ACID 事务、时间旅行、Schema 演进和多级剪枝的现代数据库表。
 
 ```text
-  [数据仓库]  私有引擎 + 私有存储  --> 好用、有事务，但贵且厂商锁定
-  [数据湖]    多引擎   + S3 裸文件 --> 便宜、开放，但无事务、极易混乱
-  [湖仓一体]  多引擎   + 开放表格式(Iceberg) + S3/Parquet --> 兼得开放低成本与 ACID
+  [数据仓库]  私有引擎  +  私有存储格式
+              => 有 ACID 与高性能，但贵且被单厂商锁定
+
+  [数据湖]    多引擎    +  S3 裸 Parquet 文件
+              => 便宜、开放，但无事务、极易脏读与失控
+
+  [湖仓一体]  多引擎    +  开放表格式 (Iceberg)  +  S3 / Parquet
+              => 廉价开放存储 + 数据库级 ACID + 跨引擎共享同一份数据
 ```
+
+### 读懂 Iceberg 的第一课：对象存储的物理规则
+
+要真正理解为什么 Iceberg 长成今天这样，必须先忘掉本地 POSIX 文件系统（ext4 / XFS）的直觉，记住云对象存储（S3 / GCS / OSS）的四条铁律：
+
+1. **扁平的 Key-Value 空间，没有真正的“目录”**
+   你在 S3 控制台看到的 `s3://bucket/orders/dt=2026-01-01/part-001.parquet`，底层并不是一棵目录树，而是一张巨大的分布式 **有序键索引（Sorted Key Index）**，完整的路径字符串就是 Key。所谓的“列出某个目录”（`ListObjectsV2`），本质是在分布式索引上按前缀扫描，每次最多返回 1,000 个 Key。
+2. **对象完全不可变（Immutable）**
+   你不能打开 S3 上一个 256 MiB 的 Parquet 文件，只修改第 100 KB 处的 4 个字节。任何修改都必须上传一个全新的对象，或者完整覆写整个 Key。
+3. **没有原子的跨文件操作，也没有原子的目录 `rename`**
+   本地 Linux 上 `mv /tmp/dir /data/dir` 只是改一下父目录的 inode 指针，耗时微秒级且原子；但在 S3 上“重命名一个包含 1,000 个文件的目录”，实际是发起 1,000 次计费的 `CopyObject` 再批量调用 `DeleteObjects`（S3 删除本身免费且支持单次批量删 1,000 个 Key）——不仅产生 1,000 次 COPY 请求费，更致命的是**非原子**：中途崩溃就会留下一半旧数据、一半新数据的灾难现场。（注：即便 AWS S3 在 2024 年新增了单对象条件写 `If-None-Match` / `If-Match`，也只能保护单文件防覆盖，仍无法实现跨多文件原子目录替换或统一多表治理，因此 Iceberg 依然以 Catalog CAS 为核心协调层。）
+4. **单次 HTTP 往返延迟高，但大块顺序吞吐极高**
+   从 S3 读 1 KB 数据（首字节延迟 TTFB 往往要 15–50 ms）和读 4 MiB 数据耗时相差不大；同时，单个前缀还有请求速率上限（以 AWS S3 为例，单个分区前缀默认 3,500 PUT/COPY/POST/DELETE 次/秒、5,500 GET/HEAD 次/秒，超过就报 `503 SlowDown`）。
+
+**整套 Apache Iceberg 的架构设计，本质上都是在围绕这四条对象存储物理定律做最优解。**
 
 ---
 
 ## 二、现有方案的痛点与竞品对比
 
-### Hive 目录表的五大噩梦
+### Hive 目录表的五大噩梦（带真实数量级账本）
 
-在 Iceberg 出现之前，大数据界默认使用 **Apache Hive 表格式**。Hive 的设计非常直白：**一个文件夹就是一张表，子文件夹就是分区**（例如 `/orders/dt=2026-01-01/part-001.parquet`）。这套设计在早期本地 HDFS 时代很管用，但搬到云端对象存储 S3 之后，暴露出五个致命噩梦：
+在 Iceberg 诞生之前，大数据界默认使用 **Apache Hive 表格式**。Hive 的设计诞生于本地 HDFS 时代，逻辑简单粗暴：**一个文件夹是一张表，子文件夹是分区，文件位置即表的真相（Source of Truth）**。把这套设计直接搬到 S3 上，立刻暴露出五个致命噩梦：
 
-1. **目录列表性能灾难**：S3 本质上是扁平的 KV 存储，没有真正的“文件夹”。每次查询都要调用昂贵的 `LIST` API 递归扫描成千上万个分区前缀，还没开始读数据，光找文件就花了几分钟。
-2. **没有跨文件 ACID 事务**：S3 不支持原子的目录重命名（`rename` 实际是拷贝加删除）。任务写到一半挂掉，就会留下一堆半成品脏文件，并发读的查询立刻读出错误结果。
-3. **无法安全修改历史数据**：想更新或删除其中一行？Hive 只能把整个分区文件夹重算并暴力覆盖，期间其他查询要么报错，要么读到一半新一半旧的数据。
-4. **Schema 演进如同走钢丝**：Hive 靠“列的位置”或“列名”匹配文件。一旦重命名列、删掉再加一个同名列，历史 Parquet 文件里的旧数据就会莫名其妙复活或错位。
-5. **统计信息滞后且粗糙**：引擎想知道哪些文件包含 `user_id = 42`，只能靠人工定期跑 `ANALYZE TABLE` 更新中心库，稍微漏跑一次就会触发全表扫描。
+1. **目录列表性能与费用灾难**
+   假设一张大型日志表保存 3 年数据，按天和业务线两级分区，共有 10,000 个分区，每个分区 100 个 Parquet 文件，总计 1,000,000 个文件。
+   - 哪怕按单一顶层前缀扁平枚举，S3 `ListObjectsV2` 单次最多返回 1,000 个对象，也至少需要 **1,000 次 API 调用**；而真实 Hive 引擎通常是先查 Hive Metastore（HMS）拿到 10,000 个分区目录，再 **逐分区发起 `LIST`**，实际调用次数高达 **10,000 次以上**！还没读 1 字节数据，光找文件就要耗掉数十秒甚至数分钟，顺带把 HMS 后端 MySQL 和 S3 配额双双打爆。
+2. **缺乏跨文件 ACID 事务，读写并发必然踩踏**
+   当 Spark 离线任务正在重写昨天分区（`INSERT OVERWRITE`）时，它必须先删旧文件、再把新文件拷贝进来。在这个长达数分钟的窗口里，任何并发查询要么读到“删了一半的残缺数据”，要么直接抛出 `FileNotFoundException`。如果写入任务在 80% 进度时发生内存溢出（OOM）崩溃，留下的半成品脏文件会直接污染生产报表。
+3. **无法安全做行级更新与删除**
+   想响应欧盟数据隐私法规（GDPR）删除某一个用户过去三年的全部记录？对一张按天分区的表，Hive 只能把这三年涉及的 1,095 个分区全部读出来、过滤掉这一个用户、再把几百 TB 数据全量重写覆盖一遍。
+4. **Schema 演进如同走钢丝**
+   Hive 与早期 Parquet 读取器默认按 **列名** 或 **列序号** 映射字段。如果你先删掉旧列 `score`（早期存整数 0–100），三个月后又新增一个也叫 `score` 的列（新业务存浮点数 0.0–1.0），历史 Parquet 文件里的旧列会在查询时瞬间“诈尸”，混进新列里导致静默数据损坏。
+5. **统计信息滞后且中心库扛不住**
+   想知道哪个文件包含 `order_id = 987654321`？Hive 只知道分区目录名，对非分区列的分布一无所知。想靠统计信息加速，必须人工定期跑昂贵的 `ANALYZE TABLE COMPUTE STATISTICS` 把汇总结果塞进中心 HMS 数据库，不仅经常滞后，而且根本无法细化到单文件级别的列 Min/Max。
 
-### Lakehouse 三国杀：Iceberg vs Delta Lake vs Hudi
+### Lakehouse 三国杀：Apache Iceberg vs Delta Lake vs Apache Hudi
 
-为了解决 Hive 的痛点，业界诞生了三大开放表格式。它们都把数据存在 Parquet 里，都用元数据日志追踪文件，但架构基因截然不同：
+为了终结 Hive 的五大噩梦，业界在 2017–2019 年间相继推出了三大开放湖仓表格式：Netflix 开源的 **Apache Iceberg**、Databricks 开源的 **Delta Lake**，以及 Uber 开源的 **Apache Hudi**。
+
+三者的共同点是“底层都用不可变列式文件（主要是 Parquet），都把文件清单从目录扫描收归到显式元数据里”；但它们的元数据拓扑和架构基因截然不同：
 
 | 对比维度 | Hive 目录表 | Apache Iceberg | Delta Lake | Apache Hudi |
 | :--- | :--- | :--- | :--- | :--- |
-| **元数据组织方式** | 目录遍历 + Metastore 分区列表 | **三层不可变元数据树**（JSON + Avro） | 扁平 JSON 事务日志 + Parquet Checkpoint | 时间线 Timeline 日志 + 索引文件 |
-| **跨引擎中立性** | 强绑定 Hive Metastore | **极高**（原生中立规范 + REST Catalog） | 早期强绑定 Spark/Databricks，现借 UniForm 补齐 | 早期偏 Spark/Flink，独立生态较重 |
-| **隐藏分区与演进** | 不支持（改分区需重写） | **原生支持**（原地演进无需重写） | 后期引入 Liquid Clustering 替代 | 支持，但配置复杂度高 |
-| **实时 Upsert 基因** | 几乎不支持 | CoW + MoR（Positional/Equality Delete + V3 DV） | CoW + Deletion Vectors | **原生偏重流式 Upsert**（内置索引） |
-| **行业事实标准趋势** | 逐步淘汰 | **多引擎开放生态最大公约数**（Snowflake/AWS/Google/Spark/Flink 全面拥抱） | Databricks 生态首选 | 流式写入特定场景常用 |
+| **元数据拓扑结构** | 目录遍历 + HMS 分区表 | **三层不可变元数据树**（JSON + Avro） | **线性事务日志**（JSON + Parquet Checkpoint） | **时间线（Timeline）** + 元数据表/索引 |
+| **原子提交机制** | 无（依赖伪 rename） | **Catalog 层原子 CAS 指针切换** | 早期靠存储层 `PUT-if-absent` / 锁，现增 Catalog Managed Commits | Timeline 状态机 + 锁提供者（ZK/HMS/DynamoDB） |
+| **隐藏分区与分区演进** | 不支持（改分区需全表重写） | **原生核心特性**（多 `spec_id` 共存，零重写） | 传统显式分区，现主打 **Liquid Clustering** | 支持分区与索引，配置组合较复杂 |
+| **Schema 演进安全机制** | 按列名/位置（易踩坑） | **原生强制全局唯一 Field ID** | 需开启 Column Mapping 才启用 ID 映射 | 基于 Avro Schema 演进规则 |
+| **行级更新与删除** | 几乎不支持 | CoW + MoR（位置/等值删除 + V3 删除向量，详见第 04 章） | CoW + Deletion Vector（Roaring Bitmap 位图） | **原生偏重流式 Upsert**（建表二选一 CoW/MoR + 日志块） |
+| **跨引擎中立性与生态** | 绑定 HMS | **行业最大公约数**（Spark/Flink/Trino/Snowflake/BigQuery/AWS S3 Tables/DataFusion） | Databricks/Spark 生态最强，借 UniForm 兼容 Iceberg | Flink/Spark 流式 CDC 入湖常见 |
 
-**为什么 Iceberg 赢得了跨引擎互操作**？核心在于两点：第一，Iceberg 从第一天起就只定义“严格、引擎无关的开放表规范”，不偏袒任何单一计算引擎；第二，它的 **三层元数据树** 天然适合大规模并发剪枝，配合标准化的 **REST Catalog** 协议，让 AWS S3 Tables、Snowflake、BigQuery、Spark、Flink、Trino、DuckDB 可以真正读写同一份表。
+**为什么 Apache Iceberg 最终赢得了“跨引擎互操作事实标准”？**
+
+核心在于三点架构远见：
+1. **彻底的引擎中立性**：Iceberg 从第一天起就只定义“字节级精确、独立于任何执行引擎的开放表规范”，不偏袒 Spark 也不绑定某家云厂商。
+2. **三层树状元数据天然适合超大规模扩展**：相比线性日志需要定期重写庞大的全量 Checkpoint，Iceberg 的三层树（`TableMetadata -> ManifestList -> ManifestFile`）让每次增量提交只需新增 1 个极小的 Manifest，**复用 99% 未改动的历史 Manifest 子树**，同时在读阶段直接提供两级分区与列统计剪枝。
+3. **REST Catalog 协议统一了入口**：当 Snowflake、AWS S3 Tables、Google BigQuery、Databricks（通过 Unity Catalog / UniForm）、Apache Polaris 与 Lakekeeper 全部对齐到同一套标准 HTTP REST Catalog API 时，跨引擎共享同一份湖仓表真正从口号变成了现实。
 
 ---
 
 ## 三、核心设计原理与架构权衡
 
-### 为什么需要 `iceberg-rust`，而不是只用 Java 版？
+### 为什么生态需要 `iceberg-rust`，而不是只用成熟的 `iceberg-java`？
 
-Apache Iceberg 最早由 Netflix 用 Java 编写，长期以来 JVM 实现是唯一参考标准。但在过去几年，数据基础设施正在发生一场深刻的技术栈迁移：**新一代高性能分析与流处理引擎不再基于 JVM，而是基于 Rust 和 C++**（例如 Apache DataFusion、RisingWave、StarRocks、DuckDB，以及 Python 生态的 PyIceberg）。
+Apache Iceberg 最早由 Netflix 用 Java 实现，长期以来 `iceberg-java` 是唯一的官方参考实现。如果你只用 Spark 和 Flink，Java 版已经非常成熟。但过去五年，数据基础设施底层正在发生一场深刻的技术栈重构：**新一代高性能分析引擎、流计算引擎和本地分析工具不再基于 JVM，而是基于 Rust 和 C++**——典型代表包括 Apache DataFusion、RisingWave、GreptimeDB、DuckDB（以及 BE 为 C++ 的 StarRocks），外加 Python 数据科学栈（PyIceberg、Polars、Ray）。
 
-如果这些非 JVM 引擎想读写 Iceberg 表，过去只有两条笨办法：要么在进程里硬塞一个沉重的 JVM（通过 JNI 通信，序列化开销巨大、GC 抖动难控），要么每个引擎自己重新把 Iceberg 规范实现一遍（极易出现 Subtle Bug 和规范分裂）。
+在 `iceberg-rust` 出现之前，这些非 JVM 引擎想读写 Iceberg 表，面临极其尴尬的二选一：
 
-`iceberg-rust` 的使命，就是为整个非 JVM 世界提供一个 **Apache 官方维护、零 GC、原生兼容 Arrow 生态的高性能底座**：
+1. **通过 JNI（Java 本地接口）在进程里硬塞一个 JVM**：
+   - 启动一次 JVM 动辄耗时数百毫秒到数秒，在 Serverless 函数、短命 CLI 或高密度微服务容器里完全不可接受；
+   - 内存被切成“堆外原生内存 + JVM 堆内存”两份，数据在 Parquet/Arrow 与 JVM 对象之间来回序列化拷贝，吞吐腰斩，还要承受不可预测的垃圾回收停顿（GC Stop-The-World）。
+2. **每个引擎自己从头照着规范手写一遍 Iceberg 解析器**：
+   - Iceberg 规范包含复杂的 Field ID 嵌套映射、Inclusive/Strict 谓词投影、V1/V2/V3 兼容、Sequence Number 删除语义和 OCC 冲突重试。各家各自重写不仅人力浪费，极易出现细微的规范偏差（Subtle Bug），最终导致“引擎 A 写的表，引擎 B 读出错误结果”的生态分裂。
+
+`iceberg-rust` 的定位非常清晰：**成为整个非 JVM 世界的 Apache 官方参考内核——零 GC、全异步、原生基于 Apache Arrow 内存布局，并能同时服务 Rust 引擎与 Python（通过 PyO3 绑定库 `pyiceberg-core` 为 PyIceberg 及上层 Polars 加速核心路径）**。
 
 ```text
-                ┌─────────────────────────────────────────────┐
-                │          新一代非 JVM 数据生态               │
-                │  DataFusion / RisingWave / PyIceberg / CLI  │
-                └──────────────────────┬──────────────────────┘
-                                       │  零拷贝 Arrow RecordBatch
-                ┌──────────────────────▼──────────────────────┐
-                │            Apache iceberg-rust              │
-                │  Spec(规范) │ Catalog(REST/Glue) │ Scan/Write│
-                └──────────────────────┬──────────────────────┘
-                                       │  Apache OpenDAL
-                ┌──────────────────────▼──────────────────────┐
-                │       S3 / GCS / OSS / ADLS / Local FS      │
-                └─────────────────────────────────────────────┘
+  ┌──────────────────────────────────────────────────────────────┐
+  │                 非 JVM 现代数据与 AI 生态                     │
+  │  DataFusion │ RisingWave │ PyIceberg (借 pyiceberg-core)     │
+  └──────────────────────────────┬───────────────────────────────┘
+                                 │  Arrow RecordBatch 异步流
+  ┌──────────────────────────────▼───────────────────────────────┐
+  │                     Apache iceberg-rust                      │
+  │  ┌─────────────┐  ┌──────────────────┐  ┌─────────────────┐  │
+  │  │ iceberg 核心 │  │ iceberg-catalog-*│  │ integrations    │  │
+  │  │ Spec / Expr │  │ REST / Glue /HMS │  │ cache-moka      │  │
+  │  │ Scan /Write │  │ SQL / S3Tables   │  │ (Manifest 缓存) │  │
+  │  │ Transaction │  │                  │  │                 │  │
+  │  └─────────────┘  └──────────────────┘  └─────────────────┘  │
+  └──────────────────────────────┬───────────────────────────────┘
+                                 │  FileIO / Storage Trait
+  ┌──────────────────────────────▼───────────────────────────────┐
+  │           iceberg-storage-opendal (基于 Apache OpenDAL)       │
+  └──────────┬──────────────┬──────────────┬──────────────┬──────┘
+             ▼              ▼              ▼              ▼
+          AWS S3       Google GCS     Aliyun OSS    ADLS / HDFS/FS
 ```
 
-### 关键架构权衡
+### `iceberg-rust` 的模块化 Workspace 设计
 
-1. **规范完全对齐 vs 语言特性发挥**
-   `iceberg-rust` 必须在字节级严格遵循 Iceberg V1/V2/V3 规范，确保 Java Spark 写的表能被 Rust DataFusion 毫秒级正确读出。同时，它在内部放弃了 JVM 风格的阻塞 IO 与庞大继承体系，全面采用异步流（Async Stream）、Apache Arrow 零拷贝内存布局以及 OpenDAL 统一存储抽象。
-2. **模块化 Crate 拆分 vs 开箱即用**
-   为了避免把所有云厂商 SDK 和数据库驱动全打包进核心库，`iceberg-rust` 把核心表规范、OpenDAL 存储层、REST/Glue/HMS/SQL 等不同 Catalog 拆成了独立 Crate。代价是初期集成需要显式拼装组件，收益是极低的编译体积与极清晰的依赖边界。
+在 `iceberg-rust`（以 `v0.10.1` 为基准）的代码组织中，开发者刻意没有把所有功能塞进一个巨型包，而是通过 Cargo Workspace 拆分成职责极其正交的独立 Crate：
+
+| 模块路径 | Crate 名称 | 核心职责 | 设计意图 |
+| :--- | :--- | :--- | :--- |
+| `crates/iceberg` | `iceberg` | 表规范（V1/V2/V3）、表达式与裁剪求值器、扫描规划、Arrow 读写器、Writer 管线、事务 OCC、CoW 重写、元数据表检查 | 核心库零云厂商重依赖，仅内置 `LocalFsStorage`、`MemoryStorage` 与 `MemoryCatalog` |
+| `crates/storage/opendal` | `iceberg-storage-opendal` | 基于 Apache OpenDAL 适配 S3、GCS、OSS、ADLS、HDFS、HuggingFace | 用 Cargo Feature（`opendal-s3` 等）按需编译，避免引入无用 SDK |
+| `crates/catalog/rest` | `iceberg-catalog-rest` | 标准 REST Catalog 客户端（OAuth2、SigV4、Vended Credentials、409 重试信号） | 跨引擎互操作的首选生产 Catalog |
+| `crates/catalog/{glue,hms,sql,s3tables}` | `iceberg-catalog-*` | AWS Glue、Hive Metastore Thrift、SQLx（SQLite/PG）、AWS S3 Tables | 兼容存量生态与云原生托管服务 |
+| `crates/integrations/cache-moka` | `iceberg-cache-moka` | 基于 Moka 的 Manifest / ManifestList 内存缓存（默认 32 MiB） | 可插拔加速常驻查询服务的扫描规划 |
+| `bindings/python` | `pyiceberg_core_rust` (`pyiceberg-core`) | 基于 PyO3 向 Python 生态暴露原生 Rust 加速模块 | 为 PyIceberg 及上层 Polars 提供原生核心加速 |
+
+注意一个非常值得学习的架构演进：**早期 `iceberg-datafusion` 曾放在主仓库内，但在 `v0.10.1` 中已解耦出主仓库独立演进**。原因很现实——DataFusion 发版频率极高且依赖树庞大，如果绑死在 `iceberg-rust` 主仓库里，每次 DataFusion 升级都会拖住核心库发版，也会强迫只需要读写 Iceberg 的流处理引擎（如 RisingWave）被无关依赖牵连。核心库只认标准 **Apache Arrow `RecordBatch`**，把引擎集成留给外围适配层，这是极其成熟的解耦边界。
+
+### 核心架构权衡
+
+1. **规范严格对齐 vs 发挥 Rust 语言优势**
+   `iceberg-rust` 必须在字节级严格对齐 V1/V2（以及正在逐步落地的 V3）规范，确保 Spark 写的表能被 DataFusion 正确读出，`iceberg-rust` 提交的快照能被 Trino 和 Snowflake 立刻识别。但在进程内架构上，它彻底抛弃了 Java 的阻塞 IO 与深层继承，全面拥抱：
+   - **类型系统消灭非法状态**：用 Rust 枚举和组合结构体在编译期杜绝半空字段；
+   - **全异步流式管线（Async Stream + Backpressure）**：边规划 Manifest、边读取 Parquet、边向下游吐 Arrow `RecordBatch`，不再需要先把百万任务全装进堆内存；
+   - **IO 与 CPU 运行时隔离**：把网络下载放进 `runtime.io()`，把 Avro/Parquet 解码与谓词裁剪放进 `runtime.cpu()`，防止计算密集型任务饿死网络协程。
+2. **显式拼装组件 vs 开箱即用全家桶**
+   拆分成核心库 + 独立 Storage Crate + 独立 Catalog Crate 的代价，是业务代码初始化时需要显式注入 `StorageFactory`（如 `OpenDalStorageFactory::S3`）和 `CatalogBuilder`；换来的收益是极小的二进制体积、极快的增量编译速度，以及极其清晰的依赖边界（你甚至可以轻松插拔自定义存储或企业内部 KMS 加密客户端）。
 
 ---
 
@@ -86,20 +153,34 @@ Apache Iceberg 最早由 Netflix 用 Java 编写，长期以来 JVM 实现是唯
 
 ### 它能带来什么？
 
-- **告别 JVM 启动与 GC 停顿**：在 Serverless 函数、边缘计算、CLI 工具或高密度容器里，Rust 原生客户端启动只需几毫秒，内存占用比 JVM 降低一个数量级，延迟曲线极其平稳。
-- **端到端 Arrow 零拷贝**：读取 Parquet 后直接产出 Arrow `RecordBatch`，无缝喂给 DataFusion 执行引擎或通过 PyO3 交给 Python（PyIceberg / Polars），省去了繁琐的行式反序列化。
-- **真正的多引擎共享一份数据**：Flink 实时写入、Spark 离线加工、Rust 引擎低延迟查询，不再需要来回倒腾 ETL 数据拷贝。
+1. **显著的资源与延迟优化**
+   - **告别冷启动与 GC 停顿**：原生 Rust 二进制启动时间在毫秒级，常驻内存占用显著低于同等 JVM 服务且无 GC 停顿，P99 延迟曲线更为平稳，特别适合 Serverless 查询节点、嵌入式分析工具和高密度容器部署。
+   - **Arrow 内存零拷贝交接**：`parquet-rs` 将列块解码（以及必要的类型提升/删除过滤）为 Arrow `RecordBatch` 后，在移交给 DataFusion 执行 Join/Aggregation 或通过 Arrow C Data Interface 交给 Python 时，**只需传递缓冲区指针而无需行式反序列化拷贝**。
+2. **一套数据，多引擎平等共享**
+   Flink 实时流式写入订单变更、Spark 离线跑 T+1（次日离线批处理）特征加工、DataFusion/Rust 微服务做亚秒级交互式查询、Snowflake/BigQuery 出管理层 BI 报表——全部指向 S3 上同一份 Iceberg 表，彻底省掉传统数仓里每天来回倒腾数据的 ETL 管道与多份存储账单。
+3. **跨云自由与极低存储成本**
+   依托 Apache OpenDAL，同一套业务代码只需改几行配置就能在 AWS S3、GCS、OSS 和本地文件系统之间无缝切换，真正做到数据主权掌握在自己手里。
 
-### 它的适用边界在哪里？
+### 坦诚看待它的适用边界
 
-- **不是低延迟 OLTP 数据库**：Iceberg 是面向分析与批量/微批湖仓设计的，每次提交都要在对象存储写元数据文件并做一次 Catalog 原子更新。每秒几千次的单行事务更新请继续用 PostgreSQL 或 TiDB。
-- **生态成熟度仍在快速追赶 JVM**：相比诞生更早的 `iceberg-java`，`iceberg-rust` 在核心读写、Catalog、扫描剪枝、事务提交上已非常扎实，但部分高级表维护任务（如全自动智能 Compaction 调度）仍需要上层引擎或运维平台配合。
+任何架构都有物理边界，选型前必须把以下三条红线划清楚：
+
+1. **Iceberg 不是低延迟 OLTP 数据库**
+   Iceberg 为分析型扫描（OLAP）和批量/微批写入设计。每一次提交都要在对象存储写不可变的元数据文件（Manifest、ManifestList、`metadata.json`），并向 Catalog 发起一次网络 CAS 请求，单次提交延迟通常在几十到几百毫秒；为了避免元数据碎片与 CAS 冲突，生产流式表通常建议将提交间隔控制在 **30–60 秒**（单表不建议长期超过每秒 1 次高频提交）。如果你的业务需要每秒几千次单行点改点查（如电商扣库存、账户余额转账），请坚定使用 PostgreSQL、MySQL 或 TiDB。
+2. **开放格式意味着“表维护”不再是免费黑盒**
+   在封闭数仓里，厂商在后台悄悄帮你合并小文件、清理过期快照、做数据聚类排序；而在自建开放 Iceberg 湖仓里，**这些运维动作不会自动发生**。你必须规划定期的 Compaction、Snapshot Expiration 和 Orphan File Cleanup（第 06 章会给出完整的生产运维手册与参数矩阵）。
+3. **`iceberg-rust` 与 `iceberg-java` 的成熟度差异**
+   在核心表规范（V1/V2 及大量 V3 特性）、多 Catalog 支持、两级流式裁剪、MoR 删除读取、分层 Writer 和 OCC 事务提交上，`iceberg-rust` 已经非常扎实；但相比沉淀近十年的 `iceberg-java`，它在高级表维护算子（如全自动 Z-Order Compaction、孤儿文件清理、复杂 Merge-Into 规划器）方面仍在快速补齐，目前生产中常见的组合是“核心读写与低延迟查询用 `iceberg-rust`，重型离线维护任务结合 Spark/托管 Catalog（如 AWS S3 Tables / Polaris）协同完成”。
 
 ---
 
-## 五、下一步看源码
+## 五、全书导读：接下来你将彻底掌握什么？
 
-如果你想对照真实仓库看看 `iceberg-rust` 如何通过 Cargo Workspace 划分核心库、Catalog 与存储层，可以继续阅读：
+读完这一章，你已经建立起“为什么对象存储逼出了湖仓一体，以及为什么非 JVM 生态需要 `iceberg-rust`”的顶层视角。接下来的每一章，我们都将直接掀开引擎盖，不靠“请自行阅读源码”敷衍，而是把核心数据结构、算法流程和真实工程参数全部讲透：
 
-- 源码全景地图：[../study-guide/README.md](../study-guide/README.md)
-- 表规范与三级元数据树源码导读：[../study-guide/01-iceberg-table-spec-and-metadata-tree.md](../study-guide/01-iceberg-table-spec-and-metadata-tree.md)
+- **第 01 章**：深入三层元数据树（`TableMetadata` -> `ManifestList` -> `ManifestFile` -> `DataFile`），拆解 OCC 乐观并发提交、CAS 重试与四层可组合 Writer 管线；
+- **第 02 章**：彻底搞懂隐藏分区的谓词投影数学、分区原地演进，以及全局唯一 Field ID 如何终结“僵尸数据复活”；
+- **第 03 章**：追踪 `TableScan::plan_files()` 与 `ArrowReader` 的四级漏斗剪枝、IO/CPU 运行时隔离与 Moka 元数据缓存；
+- **第 04 章**：算清 CoW 与 MoR 的写放大/读放大账本，拆解 Position Delete、Equality Delete、V3 Deletion Vector 与 `DeleteFilter` 单飞加载；
+- **第 05 章**：打通 REST Catalog（Credential Vending）、OpenDAL 存储抽象与 DataFusion 集成契约；
+- **第 06 章**：生产级表维护、配置调优矩阵、故障排错手册与十大架构面试高频难题。
