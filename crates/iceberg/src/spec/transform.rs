@@ -698,7 +698,54 @@ impl Transform {
         let op = &expr.op();
         let datum = &expr.literal();
 
+        // Guard against i32/i64 boundary overflow on `< MIN` or `> MAX` (for Int/Long and
+        // Int/Long-backed temporal types): no value can satisfy the predicate, so project to
+        // `AlwaysFalse`.
+        if matches!(
+            (op, datum.literal()),
+            (PredicateOperator::LessThan, PrimitiveLiteral::Int(i32::MIN))
+                | (
+                    PredicateOperator::LessThan,
+                    PrimitiveLiteral::Long(i64::MIN),
+                )
+                | (
+                    PredicateOperator::GreaterThan,
+                    PrimitiveLiteral::Int(i32::MAX),
+                )
+                | (
+                    PredicateOperator::GreaterThan,
+                    PrimitiveLiteral::Long(i64::MAX),
+                )
+        ) {
+            return Ok(Some(Predicate::AlwaysFalse));
+        }
+
         if let Some(boundary) = Self::adjust_boundary(op, datum)? {
+            if let Some(w) = width
+                && let Some((wrapped_min, boundary_wrapped)) =
+                    Self::integer_truncate_wrap_info(&boundary, w)?
+            {
+                match op {
+                    PredicateOperator::LessThan | PredicateOperator::LessThanOrEq => {
+                        if boundary_wrapped {
+                            return Ok(Some(Reference::new(name).equal_to(wrapped_min)));
+                        }
+                        let transformed = func.transform_literal_result(&boundary)?;
+                        return Ok(Some(
+                            Reference::new(name)
+                                .less_than_or_equal_to(transformed)
+                                .or(Reference::new(name).equal_to(wrapped_min)),
+                        ));
+                    }
+                    PredicateOperator::GreaterThan | PredicateOperator::GreaterThanOrEq => {
+                        if boundary_wrapped {
+                            return Ok(None);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+
             let transformed_projection = func.transform_literal_result(&boundary)?;
 
             let adjusted_projection =
@@ -1017,6 +1064,47 @@ impl Transform {
         }
     }
 
+    /// For integer `Transform::Truncate(width)`, returns `Some((wrapped_min, boundary_wrapped))`
+    /// when `truncate(MIN, width)` wraps around `i32::MIN` / `i64::MIN` (non-power-of-two widths).
+    /// `wrapped_min` is a unique partition value not produced by any non-wrapped bucket (no
+    /// ordering relative to non-wrapped buckets is assumed, e.g. for `width = 6`), and
+    /// `boundary_wrapped` is `true` iff `boundary` lies in that lowest bucket.
+    ///
+    /// Returns `None` for non-integer types or power-of-two widths where truncate preserves order.
+    fn integer_truncate_wrap_info(boundary: &Datum, width: u32) -> Result<Option<(Datum, bool)>> {
+        match (boundary.data_type(), boundary.literal()) {
+            (PrimitiveType::Int, PrimitiveLiteral::Int(v)) => {
+                let w: i32 = width.try_into().map_err(|_| {
+                    invalid_data!("width is failed to convert to i32 when truncate Int")
+                })?;
+                if w <= 0 {
+                    return Ok(None);
+                }
+                let min_rem = i32::MIN.rem_euclid(w);
+                if min_rem == 0 {
+                    return Ok(None);
+                }
+                let wrapped_min = Datum::int(i32::MIN.wrapping_sub(min_rem));
+                let boundary_wrapped = v.checked_sub(v.rem_euclid(w)).is_none();
+                Ok(Some((wrapped_min, boundary_wrapped)))
+            }
+            (PrimitiveType::Long, PrimitiveLiteral::Long(v)) => {
+                let w = width as i64;
+                if w <= 0 {
+                    return Ok(None);
+                }
+                let min_rem = i64::MIN.rem_euclid(w);
+                if min_rem == 0 {
+                    return Ok(None);
+                }
+                let wrapped_min = Datum::long(i64::MIN.wrapping_sub(min_rem));
+                let boundary_wrapped = v.checked_sub(v.rem_euclid(w)).is_none();
+                Ok(Some((wrapped_min, boundary_wrapped)))
+            }
+            _ => Ok(None),
+        }
+    }
+
     fn truncate_number_strict(
         &self,
         name: &str,
@@ -1041,27 +1129,110 @@ impl Transform {
             ));
         }
 
+        let width = match self {
+            Transform::Truncate(w) => Some(*w),
+            _ => None,
+        };
+
         let predicate = match expr.op() {
-            PredicateOperator::LessThan => Some(Predicate::Binary(BinaryExpression::new(
-                PredicateOperator::LessThan,
-                Reference::new(name),
-                func.transform_literal_result(boundary)?,
-            ))),
-            PredicateOperator::LessThanOrEq => Some(Predicate::Binary(BinaryExpression::new(
-                PredicateOperator::LessThan,
-                Reference::new(name),
-                func.transform_literal_result(&Self::try_increment_number(boundary)?)?,
-            ))),
-            PredicateOperator::GreaterThan => Some(Predicate::Binary(BinaryExpression::new(
-                PredicateOperator::GreaterThan,
-                Reference::new(name),
-                func.transform_literal_result(boundary)?,
-            ))),
-            PredicateOperator::GreaterThanOrEq => Some(Predicate::Binary(BinaryExpression::new(
-                PredicateOperator::GreaterThan,
-                Reference::new(name),
-                func.transform_literal_result(&Self::try_decrement_number(boundary)?)?,
-            ))),
+            PredicateOperator::LessThan => {
+                // If `boundary` lies in the lowest wrapped bucket, no partition has all values
+                // strictly below `boundary`, and `name < wrapped_min` would wrongly match
+                // non-wrapped partitions.
+                if let Some(w) = width
+                    && matches!(
+                        Self::integer_truncate_wrap_info(boundary, w)?,
+                        Some((_, true))
+                    )
+                {
+                    return Ok(None);
+                }
+                Some(Predicate::Binary(BinaryExpression::new(
+                    PredicateOperator::LessThan,
+                    Reference::new(name),
+                    func.transform_literal_result(boundary)?,
+                )))
+            }
+            PredicateOperator::LessThanOrEq => {
+                // Every non-null Int/Long-backed value is <= MAX, while NULL rows do not match.
+                if matches!(
+                    boundary.literal(),
+                    PrimitiveLiteral::Int(i32::MAX) | PrimitiveLiteral::Long(i64::MAX)
+                ) {
+                    return Ok(Some(Reference::new(name).is_not_null()));
+                }
+                let inc = Self::try_increment_number(boundary)?;
+                if let Some(w) = width
+                    && matches!(Self::integer_truncate_wrap_info(&inc, w)?, Some((_, true)))
+                {
+                    return Ok(None);
+                }
+                Some(Predicate::Binary(BinaryExpression::new(
+                    PredicateOperator::LessThan,
+                    Reference::new(name),
+                    func.transform_literal_result(&inc)?,
+                )))
+            }
+            PredicateOperator::GreaterThan => {
+                if let Some(w) = width
+                    && let Some((wrapped_min, boundary_wrapped)) =
+                        Self::integer_truncate_wrap_info(boundary, w)?
+                {
+                    return if boundary_wrapped {
+                        Ok(Some(
+                            Reference::new(name)
+                                .not_equal_to(wrapped_min)
+                                .and(Reference::new(name).is_not_null()),
+                        ))
+                    } else {
+                        let transformed = func.transform_literal_result(boundary)?;
+                        Ok(Some(
+                            Reference::new(name)
+                                .greater_than(transformed)
+                                .and(Reference::new(name).not_equal_to(wrapped_min)),
+                        ))
+                    };
+                }
+                Some(Predicate::Binary(BinaryExpression::new(
+                    PredicateOperator::GreaterThan,
+                    Reference::new(name),
+                    func.transform_literal_result(boundary)?,
+                )))
+            }
+            PredicateOperator::GreaterThanOrEq => {
+                // Every non-null Int/Long-backed value is >= MIN, while NULL rows do not match.
+                if matches!(
+                    boundary.literal(),
+                    PrimitiveLiteral::Int(i32::MIN) | PrimitiveLiteral::Long(i64::MIN)
+                ) {
+                    return Ok(Some(Reference::new(name).is_not_null()));
+                }
+                let dec = Self::try_decrement_number(boundary)?;
+                if let Some(w) = width
+                    && let Some((wrapped_min, boundary_wrapped)) =
+                        Self::integer_truncate_wrap_info(&dec, w)?
+                {
+                    return if boundary_wrapped {
+                        Ok(Some(
+                            Reference::new(name)
+                                .not_equal_to(wrapped_min)
+                                .and(Reference::new(name).is_not_null()),
+                        ))
+                    } else {
+                        let transformed = func.transform_literal_result(&dec)?;
+                        Ok(Some(
+                            Reference::new(name)
+                                .greater_than(transformed)
+                                .and(Reference::new(name).not_equal_to(wrapped_min)),
+                        ))
+                    };
+                }
+                Some(Predicate::Binary(BinaryExpression::new(
+                    PredicateOperator::GreaterThan,
+                    Reference::new(name),
+                    func.transform_literal_result(&dec)?,
+                )))
+            }
             PredicateOperator::NotEq => Some(Predicate::Binary(BinaryExpression::new(
                 PredicateOperator::NotEq,
                 Reference::new(name),

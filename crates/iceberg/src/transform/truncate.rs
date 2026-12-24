@@ -625,12 +625,12 @@ mod test {
 
         fixture.assert_projection(
             &fixture.binary_predicate(PredicateOperator::LessThan, Datum::long(value)),
-            Some("name <= 90"),
+            Some("(name <= 90) OR (name = 9223372036854775806)"),
         )?;
 
         fixture.assert_projection(
             &fixture.binary_predicate(PredicateOperator::LessThanOrEq, Datum::long(value)),
-            Some("name <= 90"),
+            Some("(name <= 90) OR (name = 9223372036854775806)"),
         )?;
 
         fixture.assert_projection(
@@ -680,12 +680,12 @@ mod test {
 
         fixture.assert_projection(
             &fixture.binary_predicate(PredicateOperator::LessThan, Datum::long(value)),
-            Some("name <= 90"),
+            Some("(name <= 90) OR (name = 9223372036854775806)"),
         )?;
 
         fixture.assert_projection(
             &fixture.binary_predicate(PredicateOperator::LessThanOrEq, Datum::long(value)),
-            Some("name <= 100"),
+            Some("(name <= 100) OR (name = 9223372036854775806)"),
         )?;
 
         fixture.assert_projection(
@@ -735,12 +735,12 @@ mod test {
 
         fixture.assert_projection(
             &fixture.binary_predicate(PredicateOperator::LessThan, Datum::int(value)),
-            Some("name <= 90"),
+            Some("(name <= 90) OR (name = 2147483646)"),
         )?;
 
         fixture.assert_projection(
             &fixture.binary_predicate(PredicateOperator::LessThanOrEq, Datum::int(value)),
-            Some("name <= 90"),
+            Some("(name <= 90) OR (name = 2147483646)"),
         )?;
 
         fixture.assert_projection(
@@ -790,12 +790,12 @@ mod test {
 
         fixture.assert_projection(
             &fixture.binary_predicate(PredicateOperator::LessThan, Datum::int(value)),
-            Some("name <= 90"),
+            Some("(name <= 90) OR (name = 2147483646)"),
         )?;
 
         fixture.assert_projection(
             &fixture.binary_predicate(PredicateOperator::LessThanOrEq, Datum::int(value)),
-            Some("name <= 100"),
+            Some("(name <= 100) OR (name = 2147483646)"),
         )?;
 
         fixture.assert_projection(
@@ -1132,5 +1132,166 @@ mod test {
             .unwrap()
             .unwrap();
         assert_eq!(res, Datum::string("ice".to_string()),);
+    }
+
+    /// Evaluates a partition predicate produced by `Transform::project` / `strict_project` on an
+    /// optional partition value `p` (`None` represents a NULL partition), matching Iceberg's
+    /// `ExpressionEvaluator` (where `!=` on NULL evaluates to `true`, while ordered comparisons
+    /// and `=` evaluate to `false`).
+    fn eval_partition_predicate(pred: &crate::expr::Predicate, p: Option<&Datum>) -> bool {
+        use crate::expr::Predicate;
+        match pred {
+            Predicate::AlwaysTrue => true,
+            Predicate::AlwaysFalse => false,
+            Predicate::And(e) => {
+                let [lhs, rhs] = e.inputs();
+                eval_partition_predicate(lhs, p) && eval_partition_predicate(rhs, p)
+            }
+            Predicate::Or(e) => {
+                let [lhs, rhs] = e.inputs();
+                eval_partition_predicate(lhs, p) || eval_partition_predicate(rhs, p)
+            }
+            Predicate::Unary(e) => match e.op() {
+                PredicateOperator::IsNull => p.is_none(),
+                PredicateOperator::NotNull => p.is_some(),
+                op => panic!("unexpected unary op {op:?}"),
+            },
+            Predicate::Binary(e) => match (e.op(), p) {
+                (PredicateOperator::NotEq, None) => true,
+                (_, None) => false,
+                (PredicateOperator::LessThan, Some(p)) => p < e.literal(),
+                (PredicateOperator::LessThanOrEq, Some(p)) => p <= e.literal(),
+                (PredicateOperator::GreaterThan, Some(p)) => p > e.literal(),
+                (PredicateOperator::GreaterThanOrEq, Some(p)) => p >= e.literal(),
+                (PredicateOperator::Eq, Some(p)) => p == e.literal(),
+                (PredicateOperator::NotEq, Some(p)) => p != e.literal(),
+                (op, _) => panic!("unexpected binary op {op:?}"),
+            },
+            other => panic!("unexpected predicate {other:?}"),
+        }
+    }
+
+    fn assert_integer_truncate_soundness<T: Copy + Ord + std::fmt::Debug + std::fmt::Display>(
+        prim_type: PrimitiveType,
+        vals: &[T],
+        to_datum: impl Fn(T) -> Datum,
+    ) -> Result<()> {
+        let ops = [
+            PredicateOperator::LessThan,
+            PredicateOperator::LessThanOrEq,
+            PredicateOperator::GreaterThan,
+            PredicateOperator::GreaterThanOrEq,
+            PredicateOperator::Eq,
+            PredicateOperator::NotEq,
+        ];
+
+        // Test wrapping widths (3, 6 where wrapped_min < truncate(MAX), 10) and power-of-two (8).
+        for width in [3_u32, 6, 8, 10] {
+            let transform = Transform::Truncate(width);
+            let fixture = TestProjectionFixture::new(
+                transform,
+                "p",
+                NestedField::optional(1, "v", Primitive(prim_type.clone())),
+            );
+            let func = super::Truncate::new(width);
+            for &x in vals {
+                let x_datum = to_datum(x);
+                for op in ops {
+                    let bound = fixture.binary_predicate(op, x_datum.clone());
+                    let inclusive = transform.project("p", &bound)?;
+                    let strict = transform.strict_project("p", &bound)?;
+
+                    // Check both non-null values and the NULL partition (`None`).
+                    let candidates = vals.iter().copied().map(Some).chain(std::iter::once(None));
+                    for v_opt in candidates {
+                        let p_opt = match v_opt {
+                            Some(v) => Some(func.transform_literal(&to_datum(v))?.unwrap()),
+                            None => None,
+                        };
+                        let row_matches = match (op, v_opt) {
+                            (PredicateOperator::NotEq, None) => true,
+                            (_, None) => false,
+                            (PredicateOperator::LessThan, Some(v)) => v < x,
+                            (PredicateOperator::LessThanOrEq, Some(v)) => v <= x,
+                            (PredicateOperator::GreaterThan, Some(v)) => v > x,
+                            (PredicateOperator::GreaterThanOrEq, Some(v)) => v >= x,
+                            (PredicateOperator::Eq, Some(v)) => v == x,
+                            (PredicateOperator::NotEq, Some(v)) => v != x,
+                            _ => unreachable!(),
+                        };
+
+                        if let Some(ref proj) = inclusive
+                            && row_matches
+                        {
+                            assert!(
+                                eval_partition_predicate(proj, p_opt.as_ref()),
+                                "inclusive projection dropped matching row: width={width}, \
+                                 v={v_opt:?}, op={op:?}, x={x}, p={p_opt:?}, proj={proj}"
+                            );
+                        }
+                        if let Some(ref proj) = strict
+                            && eval_partition_predicate(proj, p_opt.as_ref())
+                        {
+                            assert!(
+                                row_matches,
+                                "strict projection falsely proved non-matching row: width={width}, \
+                                 v={v_opt:?}, op={op:?}, x={x}, p={p_opt:?}, proj={proj}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn test_integer_truncate_projection_soundness_near_min_and_max() -> Result<()> {
+        let int_vals = [
+            i32::MIN,
+            i32::MIN + 1,
+            i32::MIN + 7,
+            i32::MIN + 8,
+            -10,
+            -1,
+            0,
+            1,
+            10,
+            i32::MAX - 1,
+            i32::MAX,
+        ];
+        assert_integer_truncate_soundness(Int, &int_vals, Datum::int)?;
+
+        let long_vals = [
+            i64::MIN,
+            i64::MIN + 1,
+            i64::MIN + 7,
+            i64::MIN + 8,
+            -10,
+            -1,
+            0,
+            1,
+            10,
+            i64::MAX - 1,
+            i64::MAX,
+        ];
+        assert_integer_truncate_soundness(Long, &long_vals, Datum::long)?;
+
+        // Power-of-two width (8) never wraps, so projections stay simple without OR/AND clauses.
+        let pow2 = TestProjectionFixture::new(
+            Transform::Truncate(8),
+            "name",
+            NestedField::required(1, "value", Primitive(Int)),
+        );
+        pow2.assert_projection(
+            &pow2.binary_predicate(PredicateOperator::LessThan, Datum::int(100)),
+            Some("name <= 96"),
+        )?;
+        pow2.assert_projection(
+            &pow2.binary_predicate(PredicateOperator::GreaterThanOrEq, Datum::int(i32::MIN + 1)),
+            Some("name >= -2147483648"),
+        )?;
+
+        Ok(())
     }
 }
